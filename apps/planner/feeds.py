@@ -1,0 +1,168 @@
+"""Загрузка и разбор RSS/Atom-лент новостей.
+
+Парсер минимальный, на stdlib ElementTree: поддерживает RSS 2.0
+(<item>) и Atom (<entry>), включая <source> у item, категории и
+даты pubDate/updated/dc:date. Ленты скачиваются через httpx с
+таймаутом; при недоступности сети движок показывает демо-набор
+из fixtures/demo_news.xml.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import re
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+import httpx
+
+FIXTURES = Path(__file__).parent / "fixtures"
+DEMO_FEED = FIXTURES / "demo_news.xml"
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_DC = "{http://purl.org/dc/elements/1.1/}"
+_CONTENT = "{http://purl.org/rss/1.0/modules/content/}"
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+
+
+@dataclass
+class Article:
+    guid: str
+    source: str
+    title: str
+    link: str
+    summary: str
+    published: float
+    categories: list[str] = field(default_factory=list)
+
+
+def strip_html(text: str) -> str:
+    return _WS_RE.sub(" ", _TAG_RE.sub(" ", html.unescape(text or ""))).strip()
+
+
+def parse_date(raw: str | None) -> float | None:
+    """pubDate (RFC 822), ISO 8601 или dc:date → unix ts."""
+    if not raw:
+        return None
+    raw = raw.strip()
+    try:
+        return parsedate_to_datetime(raw).timestamp()
+    except (TypeError, ValueError):
+        pass
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _text(elem: ET.Element | None) -> str:
+    return (elem.text or "").strip() if elem is not None else ""
+
+
+def _item_categories(item: ET.Element) -> list[str]:
+    cats = []
+    for c in item.findall("category"):
+        t = _text(c) or c.get("term", "")
+        if t:
+            cats.append(t.strip())
+    for c in item.findall(f"{_ATOM}category"):
+        t = c.get("term") or c.get("label") or _text(c)
+        if t:
+            cats.append(t.strip())
+    return cats
+
+
+def _rss_items(root: ET.Element, source: str) -> list[Article]:
+    arts = []
+    for item in root.iter("item"):
+        src_elem = item.find("source")
+        src = _text(src_elem) or source
+        link = _text(item.find("link")) or _text(item.find("guid"))
+        guid = _text(item.find("guid")) or link
+        summary = _text(item.find(_CONTENT + "encoded")) \
+            or _text(item.find("description"))
+        published = parse_date(_text(item.find("pubDate"))
+                               or _text(item.find(_DC + "date")))
+        title = strip_html(_text(item.find("title")))
+        if not title or not guid:
+            continue
+        arts.append(Article(
+            guid=f"{src}|{guid}", source=src, title=title, link=link,
+            summary=strip_html(summary)[:600],
+            published=published or time.time(),
+            categories=_item_categories(item)))
+    return arts
+
+
+def _atom_entries(root: ET.Element, source: str) -> list[Article]:
+    arts = []
+    for entry in root.iter(f"{_ATOM}entry"):
+        link = ""
+        for l in entry.findall(f"{_ATOM}link"):
+            if l.get("rel", "alternate") == "alternate" and l.get("href"):
+                link = l.get("href")
+                break
+        guid = _text(entry.find(f"{_ATOM}id")) or link
+        summary = _text(entry.find(f"{_ATOM}summary")) \
+            or _text(entry.find(f"{_ATOM}content"))
+        published = parse_date(_text(entry.find(f"{_ATOM}published"))
+                               or _text(entry.find(f"{_ATOM}updated")))
+        title = strip_html(_text(entry.find(f"{_ATOM}title")))
+        if not title or not guid:
+            continue
+        arts.append(Article(
+            guid=f"{source}|{guid}", source=source, title=title, link=link,
+            summary=strip_html(summary)[:600],
+            published=published or time.time(),
+            categories=_item_categories(entry)))
+    return arts
+
+
+def parse_feed(data: bytes | str, source: str = "") -> list[Article]:
+    """Разбор RSS 2.0 или Atom в список Article."""
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    root = ET.fromstring(data)
+    if root.tag == f"{_ATOM}feed":
+        return _atom_entries(root, source)
+    return _rss_items(root, source)
+
+
+def load_demo_articles() -> list[Article]:
+    """Демо-набор новостей из фикстуры (офлайн-фолбэк)."""
+    try:
+        return parse_feed(DEMO_FEED.read_bytes(), source="Демо")
+    except (OSError, ET.ParseError):
+        return []
+
+
+async def fetch_sources(
+    sources: list[dict[str, str]],
+    timeout: float = 10.0,
+) -> tuple[list[Article], dict[str, str]]:
+    """Параллельно скачивает все ленты. (статьи, {источник: ошибка})."""
+    async def _one(http: httpx.AsyncClient, s: dict[str, str]):
+        try:
+            resp = await http.get(s["url"])
+            resp.raise_for_status()
+            return parse_feed(resp.content, source=s["name"]), None
+        except Exception as e:  # сеть, статус, битый XML — всё в errors
+            return [], str(e)[:200]
+
+    articles: list[Article] = []
+    errors: dict[str, str] = {}
+    async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout), follow_redirects=True,
+            headers={"User-Agent": "ai-trio-planner/1.0"}) as http:
+        results = await asyncio.gather(*(_one(http, s) for s in sources))
+    for s, (arts, err) in zip(sources, results):
+        articles.extend(arts)
+        if err:
+            errors[s["name"]] = err
+    return articles, errors

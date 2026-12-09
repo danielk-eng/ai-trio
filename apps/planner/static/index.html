@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Личный календарь и новости</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="logo">Личный дашборд</div>
+    <div class="logo-sub">новости · календарь · привычки</div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="news">Новости</button>
+      <button class="tab" data-tab="calendar">Календарь</button>
+      <button class="tab" data-tab="habits">Привычки</button>
+      <button class="tab" data-tab="adaptation">Адаптация</button>
+    </nav>
+    <div class="sidebar-widget" id="sidebar-hints">
+      <h4>Сейчас</h4>
+      <div id="sb-upcoming" class="widget-line dim">загрузка…</div>
+      <div id="sb-habits" class="widget-line dim"></div>
+    </div>
+    <div class="sidebar-footer">
+      <span id="llm-badge" class="badge">…</span>
+      <button id="theme-toggle" class="icon-btn" title="Сменить тему">◐</button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- Новости -->
+    <section id="tab-news" class="tab-page active">
+      <div class="page-head">
+        <h2>Новости</h2>
+        <button class="btn" id="refresh-news">Обновить ленты</button>
+      </div>
+      <p class="hint">Порядок выбирает бандит LinUCB по вашим лайкам,
+      дизлайкам и «прочитано». Под каждой новостью — почему она высоко.</p>
+      <div id="demo-notice" class="notice hidden">
+        RSS-источники недоступны — показан демо-набор новостей из фикстур.
+      </div>
+      <div id="news-errors"></div>
+      <div id="news-list"></div>
+    </section>
+
+    <!-- Календарь -->
+    <section id="tab-calendar" class="tab-page">
+      <div class="page-head"><h2>Календарь</h2></div>
+      <div class="cal-quick">
+        <input type="text" id="quick-text"
+               placeholder='«завтра в 15:00 встреча с Петей» или «каждый понедельник в 9 зарядка»'>
+        <button class="btn primary" id="quick-add">Добавить фразой</button>
+      </div>
+      <p class="hint" id="quick-status"></p>
+      <div class="cal-grid" id="cal-grid"></div>
+      <div class="cal-columns">
+        <div class="panel">
+          <h3>Новое событие</h3>
+          <div class="form-row">
+            <input type="text" id="ev-title" placeholder="Название" style="flex:1">
+          </div>
+          <div class="form-row">
+            <input type="date" id="ev-date">
+            <input type="time" id="ev-time" value="10:00">
+            <label style="font-size:13px;color:var(--text-dim)">длит.
+              <input type="number" id="ev-dur" value="60" min="15" step="15"
+                     style="width:64px"> мин</label>
+          </div>
+          <div class="form-row">
+            <span style="font-size:13px;color:var(--text-dim)">Повтор:</span>
+            <span class="dow-checks" id="ev-dows"></span>
+          </div>
+          <div class="form-row">
+            <button class="btn primary" id="ev-create">Создать</button>
+          </div>
+          <h3 style="margin-top:16px">Ближайшие</h3>
+          <div id="upcoming-list"></div>
+        </div>
+        <div class="panel">
+          <h3>Занятость на неделе</h3>
+          <div class="stat-bars" id="stat-bars"></div>
+          <div id="stat-text" class="hint" style="margin-top:10px"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Привычки -->
+    <section id="tab-habits" class="tab-page">
+      <div class="page-head"><h2>Привычки</h2></div>
+      <p class="hint">Отмечайте выполнение — трекер учится по истории и
+      считает вероятность выполнения по дню недели.</p>
+      <div class="form-row">
+        <input type="text" id="habit-name" placeholder="Новая привычка">
+        <button class="btn primary" id="habit-add">Добавить</button>
+      </div>
+      <div id="habit-hints"></div>
+      <div id="habit-list"></div>
+    </section>
+
+    <!-- Адаптация -->
+    <section id="tab-adaptation" class="tab-page">
+      <div class="page-head">
+        <h2>Адаптация</h2>
+        <button class="btn danger" id="ad-reset">Сбросить веса</button>
+      </div>
+      <p class="hint">Что система выучила на ваших действиях: веса бандита
+      новостей, вероятности привычек и журнал сигналов.</p>
+      <div class="ad-grid">
+        <div class="panel">
+          <h3>Веса бандита (LinUCB, θ)</h3>
+          <table class="w" id="bandit-table"></table>
+        </div>
+        <div class="panel">
+          <h3>Параметры и привычки</h3>
+          <table class="w" id="params-table"></table>
+          <h3 style="margin-top:14px">Вероятности привычек</h3>
+          <div id="habit-probs" class="hint"></div>
+        </div>
+        <div class="panel full">
+          <h3>Журнал сигналов</h3>
+          <div class="journal" id="journal"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

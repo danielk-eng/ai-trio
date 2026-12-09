@@ -121,19 +121,24 @@ class AdaptationStore:
     # Изменение
     # ------------------------------------------------------------------
 
-    def set(self, name: str, value: float, *, signal: str = "manual") -> float:
-        old = self.get(name, None)
+    def set(self, name: str, value: float, *, signal: str = "manual",
+            log: bool = True) -> float:
+        row = self._conn.execute(
+            "SELECT value FROM adaptation_params WHERE name=?", (name,)
+        ).fetchone()
+        old = float(row["value"]) if row else None
         value = self._clamp(name, float(value))
         self._conn.execute(
             "INSERT INTO adaptation_params(name, value) VALUES (?, ?) "
             "ON CONFLICT(name) DO UPDATE SET value=excluded.value",
             (name, value),
         )
-        self._conn.execute(
-            "INSERT INTO adaptation_log(ts, name, old_value, new_value, signal) "
-            "VALUES (?,?,?,?,?)",
-            (time.time(), name, old, value, signal),
-        )
+        if log:
+            self._conn.execute(
+                "INSERT INTO adaptation_log(ts, name, old_value, new_value, "
+                "signal) VALUES (?,?,?,?,?)",
+                (time.time(), name, old, value, signal),
+            )
         self._conn.commit()
         return value
 
