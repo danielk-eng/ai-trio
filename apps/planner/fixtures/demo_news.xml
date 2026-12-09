@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<title>Демо-лента ai-trio</title>
+<description>Офлайн-фолбэк: показывается, когда RSS-источники недоступны</description>
+<item>
+  <title>Учёные создали нейросеть для диагностики редких заболеваний</title>
+  <link>https://example.com/demo/1</link>
+  <guid>demo-1</guid>
+  <source>Хабр</source>
+  <category>наука</category>
+  <pubDate>Mon, 07 Dec 2026 09:15:00 +0300</pubDate>
+  <description>Исследователи представили модель на основе данных клинических
+  исследований: алгоритм анализирует снимки и анализы и помогает врачам
+  ставить диагноз на ранней стадии.</description>
+</item>
+<item>
+  <title>Центробанк сохранил ключевую ставку на прежнем уровне</title>
+  <link>https://example.com/demo/2</link>
+  <guid>demo-2</guid>
+  <source>ТАСС</source>
+  <category>экономика</category>
+  <pubDate>Mon, 07 Dec 2026 10:00:00 +0300</pubDate>
+  <description>Совет директоров принял решение по ставке; инфляция остаётся
+  выше целевого уровня, но рынок ожидает смягчения политики в следующем
+  году.</description>
+</item>
+<item>
+  <title>В Госдуме обсудили законопроект о регулировании ИИ</title>
+  <link>https://example.com/demo/3</link>
+  <guid>demo-3</guid>
+  <source>РИА Новости</source>
+  <category>политика</category>
+  <pubDate>Mon, 07 Dec 2026 11:20:00 +0300</pubDate>
+  <description>Министерство подготовило поправки: документ определяет
+  требования к системам искусственного интеллекта и ответственность
+  разработчиков.</description>
+</item>
+<item>
+  <title>Сборная выиграла товарищеский матч перед чемпионатом</title>
+  <link>https://example.com/demo/4</link>
+  <guid>demo-4</guid>
+  <source>Лента.ру</source>
+  <category>спорт</category>
+  <pubDate>Mon, 07 Dec 2026 12:05:00 +0300</pubDate>
+  <description>Футболисты забили два гола во втором тайме; тренер отметил
+  игру молодых защитников и готовность команды к турниру.</description>
+</item>
+<item>
+  <title>OpenAI представила новую модель для работы с кодом</title>
+  <link>https://example.com/demo/5</link>
+  <guid>demo-5</guid>
+  <source>Hacker News</source>
+  <category>технологии</category>
+  <pubDate>Mon, 07 Dec 2026 13:30:00 +0300</pubDate>
+  <description>The model scores higher on software benchmarks and adds
+  agentic editing tools; developers discuss pricing and API limits.</description>
+</item>
+<item>
+  <title>Астрономы обнаружили экзопланету в обитаемой зоне</title>
+  <link>https://example.com/demo/6</link>
+  <guid>demo-6</guid>
+  <source>BBC News</source>
+  <category>наука</category>
+  <pubDate>Mon, 07 Dec 2026 14:10:00 +0300</pubDate>
+  <description>Researchers using the space telescope detected a rocky
+  planet with signs of water vapour; follow-up studies are planned.</description>
+</item>
+<item>
+  <title>В Москве открылся новый участок метро</title>
+  <link>https://example.com/demo/7</link>
+  <guid>demo-7</guid>
+  <source>Лента.ру</source>
+  <category>общество</category>
+  <pubDate>Mon, 07 Dec 2026 15:00:00 +0300</pubDate>
+  <description>Город запустил три станции: появление транспорта сократит
+  путь жителей спальных районов до центра на полчаса.</description>
+</item>
+<item>
+  <title>Крупный пожар потушен на складе в Подмосковье</title>
+  <link>https://example.com/demo/8</link>
+  <guid>demo-8</guid>
+  <source>РИА Новости</source>
+  <category>происшествия</category>
+  <pubDate>Mon, 07 Dec 2026 15:40:00 +0300</pubDate>
+  <description>Пострадавших нет; полиция выясняет причины возгорания,
+  проводится проверка соблюдения требований безопасности.</description>
+</item>
+<item>
+  <title>Новый фильм собрал рекордную кассу за выходные</title>
+  <link>https://example.com/demo/9</link>
+  <guid>demo-9</guid>
+  <source>Лента.ру</source>
+  <category>культура</category>
+  <pubDate>Mon, 07 Dec 2026 16:25:00 +0300</pubDate>
+  <description>Премьера фантастической картины обошла сериалы стримингов;
+  критики хвалят музыку и постановку, спорят о сюжете.</description>
+</item>
+<item>
+  <title>Инженеры показали прототип квантового чипа</title>
+  <link>https://example.com/demo/10</link>
+  <guid>demo-10</guid>
+  <source>Хабр</source>
+  <category>технологии</category>
+  <pubDate>Mon, 07 Dec 2026 17:00:00 +0300</pubDate>
+  <description>Разработчики рассказали об архитектуре чипа и программном
+  стеке: исследование опубликовано, код открыт для сообщества.</description>
+</item>
+<item>
+  <title>Цены на нефть выросли после заседания ОПЕК+</title>
+  <link>https://example.com/demo/11</link>
+  <guid>demo-11</guid>
+  <source>ТАСС</source>
+  <category>экономика</category>
+  <pubDate>Mon, 07 Dec 2026 17:45:00 +0300</pubDate>
+  <description>Страны договорились о квотах; аналитики оценивают влияние
+  решения на рынок и курс рубля в ближайшие недели.</description>
+</item>
+<item>
+  <title>Теннисист впервые вышел в финал турнира Большого шлема</title>
+  <link>https://example.com/demo/12</link>
+  <guid>demo-12</guid>
+  <source>BBC News</source>
+  <category>спорт</category>
+  <pubDate>Mon, 07 Dec 2026 18:30:00 +0300</pubDate>
+  <description>The 21-year-old beat the reigning champion in five sets;
+  the final is scheduled for Sunday.</description>
+</item>
+</channel>
+</rss>

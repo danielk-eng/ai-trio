@@ -1,0 +1,460 @@
+"""Движок «Личного календаря и новостей»: лента с бандитом LinUCB,
+календарь с повторяющимися событиями, трекер привычек.
+
+Ядро: core.bandit.LinUCB (ранжирование новостей), core.adaptation
+(веса + журнал сигналов), core.memory (заметки о действиях
+пользователя), core.llm (резюме новостей, NLU календаря).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from core.adaptation import AdaptationStore
+from core.bandit import LinUCB
+from core.llm import LLMClient, LLMSettings
+from core.memory import MemoryStream
+
+from . import calparse, feeds
+from .config import (ARTICLE_FEED_SIZE, ARTICLE_MAX, FEED_INTERVAL_MIN,
+                     FEED_TIMEOUT_SEC, RSS_SOURCES)
+from .habits import DOW_NAMES, HabitTracker
+from .topics import ALL_TOPICS, detect_topic
+
+DATA_DIR = Path(__file__).parent / "data"
+
+# Признаки контекста статьи для LinUCB.
+BANDIT_FEATURES = (
+    ["bias", "freshness", "length"]
+    + [f"source:{s['name']}" for s in RSS_SOURCES]
+    + [f"topic:{t}" for t in ALL_TOPICS]
+)
+FEATURE_LABELS = {"bias": "общий интерес", "freshness": "свежесть",
+                  "length": "размер заметки"}
+for s in RSS_SOURCES:
+    FEATURE_LABELS[f"source:{s['name']}"] = f"источник «{s['name']}»"
+for t in ALL_TOPICS:
+    FEATURE_LABELS[f"topic:{t}"] = f"тема «{t}»"
+
+# Параметры адаптации: веса бандита зеркалятся сюда (начальные = 0),
+# плюс норма θ и порог подсказки по привычкам.
+ADAPTATION_DEFAULTS: dict[str, float] = {
+    **{f"bandit:{f}": 0.0 for f in BANDIT_FEATURES},
+    "bandit_theta_norm": 0.0,
+    "habit_remind_threshold": 0.55,
+}
+ADAPTATION_BOUNDS: dict[str, tuple[float, float]] = {
+    **{f"bandit:{f}": (-50.0, 50.0) for f in BANDIT_FEATURES},
+    "bandit_theta_norm": (0.0, 1e6),
+    "habit_remind_threshold": (0.0, 1.0),
+}
+
+REWARDS = {"like": 1.0, "read": 0.5, "dislike": -0.6, "hide": -1.0}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS articles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guid TEXT UNIQUE NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    link TEXT,
+    summary TEXT,
+    topic TEXT NOT NULL,
+    published REAL NOT NULL,
+    fetched_at REAL NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    feedback TEXT
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    start_ts REAL NOT NULL,
+    end_ts REAL,
+    repeat_weekdays TEXT,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+class PlannerEngine:
+    def __init__(
+        self,
+        data_dir: str | Path | None = None,
+        *,
+        llm: LLMClient | None = None,
+        feed_interval_min: float = FEED_INTERVAL_MIN,
+        sources: list[dict[str, str]] | None = None,
+    ) -> None:
+        self.data_dir = Path(data_dir) if data_dir else DATA_DIR
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        db = str(self.data_dir / "planner.db")
+        self.llm = llm or LLMClient(LLMSettings.from_env())
+        self.memory = MemoryStream(db)
+        self.adaptation = AdaptationStore(db, ADAPTATION_DEFAULTS,
+                                        ADAPTATION_BOUNDS)
+        self._conn = sqlite3.connect(db, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(_SCHEMA)
+        self.sources = sources or RSS_SOURCES
+        self.feed_interval = feed_interval_min * 60
+        self.bandit = LinUCB(BANDIT_FEATURES, alpha=0.4)
+        self.habits = HabitTracker(self._conn)
+        raw = self._meta_get("bandit")
+        if raw:
+            self.bandit.load_state(json.loads(raw))
+
+    # ------------------------------------------------------------------
+    # meta
+    # ------------------------------------------------------------------
+
+    def _meta_get(self, key: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def _meta_set(self, key: str, value: str) -> None:
+        self._conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value))
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Новости: загрузка и кэш
+    # ------------------------------------------------------------------
+
+    async def refresh_news(self, force: bool = False) -> dict[str, Any]:
+        """Обновляет кэш лент, если устарел (или force)."""
+        last = float(self._meta_get("last_fetch") or 0)
+        if not force and time.time() - last < self.feed_interval:
+            return {"skipped": True, "demo": self._meta_get("demo") == "1"}
+        articles, errors = await feeds.fetch_sources(
+            self.sources, timeout=FEED_TIMEOUT_SEC)
+        demo = False
+        if not articles:
+            articles = feeds.load_demo_articles()
+            demo = True
+        now = time.time()
+        for a in articles:
+            topic = detect_topic(a.title, a.summary, *a.categories)
+            self._conn.execute(
+                "INSERT OR IGNORE INTO articles(guid, source, title, link, "
+                "summary, topic, published, fetched_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (a.guid, a.source, a.title, a.link, a.summary, topic,
+                 a.published, now))
+        self._conn.execute(
+            "DELETE FROM articles WHERE id NOT IN "
+            "(SELECT id FROM articles ORDER BY published DESC LIMIT ?)",
+            (ARTICLE_MAX,))
+        self._conn.commit()
+        self._meta_set("last_fetch", str(now))
+        self._meta_set("demo", "1" if demo else "0")
+        self._meta_set("fetch_errors", json.dumps(errors, ensure_ascii=False))
+        return {"skipped": False, "demo": demo, "new": len(articles),
+                "errors": errors}
+
+    def _article_features(self, row: sqlite3.Row, now: float) -> dict[str, float]:
+        age_h = max(0.0, (now - row["published"]) / 3600.0)
+        return {
+            "bias": 1.0,
+            "freshness": 0.5 ** (age_h / 24.0),
+            "length": min(1.0, len(row["summary"] or "") / 800.0),
+            f"source:{row['source']}": 1.0,
+            f"topic:{row['topic']}": 1.0,
+        }
+
+    async def ranked_news(self) -> dict[str, Any]:
+        """Лента: статьи, отсортированные по LinUCB-оценке."""
+        await self.refresh_news()
+        now = time.time()
+        rows = self._conn.execute(
+            "SELECT * FROM articles WHERE hidden=0 "
+            "ORDER BY published DESC LIMIT ?", (ARTICLE_FEED_SIZE,)).fetchall()
+        items = []
+        for r in rows:
+            feats = self._article_features(r, now)
+            mean, bonus = self.bandit.score_parts(feats)
+            why = [{"feature": f,
+                    "label": FEATURE_LABELS.get(f, f),
+                    "contrib": round(c, 3)}
+                   for f, c in self.bandit.explain(feats)[:3]]
+            items.append({
+                "id": r["id"], "title": r["title"], "link": r["link"],
+                "source": r["source"], "topic": r["topic"],
+                "summary": r["summary"], "published": r["published"],
+                "feedback": r["feedback"],
+                "score": round(mean + bonus, 3), "mean": round(mean, 3),
+                "bonus": round(bonus, 3), "why": why,
+            })
+        items.sort(key=lambda x: (-x["score"], -x["published"]))
+        return {"articles": items, "demo": self._meta_get("demo") == "1",
+                "last_fetch": float(self._meta_get("last_fetch") or 0),
+                "errors": json.loads(self._meta_get("fetch_errors") or "{}")}
+
+    def feedback(self, article_id: int, action: str) -> dict[str, Any]:
+        """Сигнал пользователя по новости → награда бандита."""
+        if action not in REWARDS:
+            raise ValueError(f"Неизвестное действие: {action}")
+        row = self._conn.execute(
+            "SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+        if row is None:
+            raise KeyError("Новость не найдена")
+        feats = self._article_features(row, time.time())
+        reward = REWARDS[action]
+        repeated = row["feedback"] == action
+        if not repeated:
+            prev = self.bandit.theta()
+            self.bandit.update(feats, reward)
+            self._meta_set("bandit", json.dumps(self.bandit.state()))
+            signal = f"{_action_label(action)} «{row['title'][:60]}»"
+            self._log_bandit(signal, prev)
+            self.memory.add(
+                f"[новости] {signal} (тема: {row['topic']}, "
+                f"источник: {row['source']}, награда {reward:+.1f})",
+                type="news_feedback", importance=5)
+        hidden = 1 if action == "hide" else row["hidden"]
+        fb = None if action == "hide" else action
+        self._conn.execute(
+            "UPDATE articles SET hidden=?, feedback=? WHERE id=?",
+            (hidden, fb, article_id))
+        self._conn.commit()
+        return {"ok": True, "reward": reward, "repeated": repeated,
+                "theta_norm": round(self.bandit.theta_norm(), 4)}
+
+    def _log_bandit(self, signal: str, prev_theta: dict[str, float]) -> None:
+        """Зеркалит θ в параметры адаптации; журналирует топ-изменения."""
+        theta = self.bandit.theta()
+        changed = sorted(BANDIT_FEATURES,
+                         key=lambda f: -abs(theta[f] - prev_theta.get(f, 0)))
+        for rank, f in enumerate(changed):
+            self.adaptation.set(f"bandit:{f}", theta[f], signal=signal,
+                                log=rank < 3)
+        self.adaptation.set("bandit_theta_norm", self.bandit.theta_norm(),
+                            signal=signal)
+
+    async def summarize(self, article_id: int) -> dict[str, Any]:
+        """Резюме новости в один абзац: LLM или первые предложения."""
+        row = self._conn.execute(
+            "SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+        if row is None:
+            raise KeyError("Новость не найдена")
+        text = f"{row['title']}. {row['summary'] or ''}".strip()
+        if not self.llm.offline:
+            try:
+                resp = await self.llm.chat([
+                    {"role": "system", "content":
+                     "Суммируй новость одним абзацем (2-3 предложения) "
+                     "по-русски, без воды."},
+                    {"role": "user", "content": text},
+                ], temperature=0.3, max_tokens=250)
+                if resp.content.strip():
+                    return {"summary": resp.content.strip(), "offline": False}
+            except Exception:
+                pass
+        sentences = re.split(r"(?<=[.!?])\s+", text)
+        return {"summary": " ".join(sentences[:2]).strip(), "offline": True}
+
+    # ------------------------------------------------------------------
+    # Календарь
+    # ------------------------------------------------------------------
+
+    def add_event(self, title: str, start_ts: float,
+                  end_ts: float | None = None,
+                  repeat_weekdays: list[int] | None = None,
+                  notes: str = "") -> int:
+        cur = self._conn.execute(
+            "INSERT INTO events(title, start_ts, end_ts, repeat_weekdays, "
+            "notes) VALUES (?,?,?,?,?)",
+            (title.strip()[:120], start_ts, end_ts,
+             json.dumps(sorted(set(repeat_weekdays))) if repeat_weekdays
+             else None, notes))
+        self._conn.commit()
+        self.memory.add(f"[календарь] добавлено событие «{title}»",
+                        type="calendar", importance=4)
+        return int(cur.lastrowid)
+
+    def update_event(self, event_id: int, **fields: Any) -> None:
+        allowed = {"title", "start_ts", "end_ts", "repeat_weekdays", "notes"}
+        sets, vals = [], []
+        for k, v in fields.items():
+            if k not in allowed or v is None:
+                continue
+            if k == "repeat_weekdays":
+                v = json.dumps(sorted(set(v))) if v else None
+            sets.append(f"{k}=?")
+            vals.append(v)
+        if sets:
+            vals.append(event_id)
+            self._conn.execute(
+                f"UPDATE events SET {', '.join(sets)} WHERE id=?", vals)
+            self._conn.commit()
+
+    def delete_event(self, event_id: int) -> None:
+        self._conn.execute("DELETE FROM events WHERE id=?", (event_id,))
+        self._conn.commit()
+
+    def events_between(self, t0: float, t1: float) -> list[dict[str, Any]]:
+        """Все вхождения событий в окне [t0, t1], включая повторы."""
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE (repeat_weekdays IS NULL AND "
+            "start_ts < ?) OR repeat_weekdays IS NOT NULL",
+            (t1,)).fetchall()
+        out = []
+        d0 = datetime.fromtimestamp(t0).date()
+        d1 = datetime.fromtimestamp(t1).date()
+        for r in rows:
+            duration = (r["end_ts"] - r["start_ts"]) if r["end_ts"] else 3600.0
+            repeats = json.loads(r["repeat_weekdays"]) \
+                if r["repeat_weekdays"] else None
+            if repeats is None:
+                if r["start_ts"] < t1 and r["start_ts"] + duration > t0:
+                    out.append(self._occ(r, r["start_ts"], duration))
+                continue
+            tod = datetime.fromtimestamp(r["start_ts"])
+            cur = d0
+            while cur <= d1:
+                if cur.weekday() in repeats and cur >= tod.date():
+                    start = datetime.combine(cur, tod.time()).timestamp()
+                    if start < t1 and start + duration > t0:
+                        out.append(self._occ(r, start, duration))
+                cur += timedelta(days=1)
+        out.sort(key=lambda e: e["start_ts"])
+        return out
+
+    @staticmethod
+    def _occ(row: sqlite3.Row, start: float, duration: float) -> dict:
+        return {"id": row["id"], "title": row["title"],
+                "start_ts": start, "end_ts": start + duration,
+                "repeat": bool(row["repeat_weekdays"]),
+                "notes": row["notes"] or ""}
+
+    def upcoming(self, hours: float = 48) -> list[dict[str, Any]]:
+        now = time.time()
+        return [e for e in self.events_between(now, now + hours * 3600)
+                if e["start_ts"] >= now - 300]
+
+    def busy_stats(self, days: int = 7) -> list[dict[str, Any]]:
+        """Занятость по дням: число событий и суммарные часы."""
+        today = date.today()
+        out = []
+        for i in range(days):
+            d = today + timedelta(days=i)
+            t0 = datetime.combine(d, datetime.min.time()).timestamp()
+            evs = self.events_between(t0, t0 + 86400)
+            hours = sum((e["end_ts"] - e["start_ts"]) / 3600 for e in evs)
+            out.append({"date": d.isoformat(), "dow": DOW_NAMES[d.weekday()],
+                        "count": len(evs), "hours": round(hours, 1)})
+        return out
+
+    async def parse_event(self, text: str) -> dict[str, Any]:
+        """NLU события: LLM-разбор в JSON, фолбэк — regex-парсер."""
+        if not self.llm.offline:
+            try:
+                now_dt = datetime.now()
+                resp = await self.llm.chat([
+                    {"role": "system", "content":
+                     "Разбери фразу в событие календаря. Сегодня "
+                     f"{now_dt.date().isoformat()} ({DOW_NAMES[now_dt.weekday()]}). "
+                     "Ответь ТОЛЬКО JSON без пояснений: {\"title\": str, "
+                     "\"date\": \"YYYY-MM-DD\" или null (null = сегодня), "
+                     "\"time\": \"HH:MM\" или null (null = 09:00), "
+                     "\"weekdays\": [0..6, пн=0] или null}."},
+                    {"role": "user", "content": text},
+                ], temperature=0.0, max_tokens=150)
+                m = re.search(r"\{.*\}", resp.content, re.DOTALL)
+                if m:
+                    d = json.loads(m.group(0))
+                    if d.get("title"):
+                        day = date.fromisoformat(d["date"]) \
+                            if d.get("date") else date.today()
+                        hh, mm = (d.get("time") or "09:00").split(":")
+                        start = datetime(day.year, day.month, day.day,
+                                         int(hh), int(mm))
+                        return {"event": {
+                            "title": str(d["title"])[:120],
+                            "start_ts": start.timestamp(),
+                            "repeat_weekdays": sorted(set(
+                                int(x) for x in (d.get("weekdays") or [])
+                                if 0 <= int(x) <= 6)),
+                        }, "parsed_by": "llm"}
+            except Exception:
+                pass
+        parsed = calparse.parse_event_text(text)
+        if parsed is None:
+            return {"event": None, "parsed_by": "none"}
+        return {"event": {"title": parsed.title,
+                          "start_ts": parsed.start_ts,
+                          "repeat_weekdays": parsed.repeat_weekdays},
+                "parsed_by": "regex"}
+
+    # ------------------------------------------------------------------
+    # Привычки
+    # ------------------------------------------------------------------
+
+    def mark_habit(self, habit_id: int, day: str, done: bool) -> dict[str, Any]:
+        habit = next((h for h in self.habits.list() if h["id"] == habit_id),
+                     None)
+        if habit is None:
+            raise KeyError("Привычка не найдена")
+        self.habits.mark(habit_id, day, done)
+        habit = next(h for h in self.habits.list() if h["id"] == habit_id)
+        dow = date.fromisoformat(day).weekday()
+        p = habit["weekday"][dow]["p"]
+        self.adaptation.set(
+            f"habit_p:{habit['name']}:{DOW_NAMES[dow]}", round(p, 4),
+            signal=f"отметка привычки «{habit['name']}» "
+                   f"({'выполнено' if done else 'пропущено'}, {day})")
+        self.memory.add(
+            f"[привычка] «{habit['name']}» {day}: "
+            f"{'выполнено' if done else 'пропущено'}",
+            type="habit", importance=4)
+        return {"ok": True, "habit": habit}
+
+    # ------------------------------------------------------------------
+    # Адаптация и сброс
+    # ------------------------------------------------------------------
+
+    def adaptation_snapshot(self) -> dict[str, Any]:
+        theta = self.bandit.theta()
+        return {
+            "initial": self.adaptation.initial(),
+            "current": self.adaptation.get_all(),
+            "journal": [
+                {"ts": e.ts, "name": e.name, "old_value": e.old_value,
+                 "new_value": e.new_value, "signal": e.signal}
+                for e in self.adaptation.journal(limit=300)],
+            "bandit": {
+                "alpha": self.bandit.alpha,
+                "features": BANDIT_FEATURES,
+                "labels": FEATURE_LABELS,
+                "weights": [{"feature": f, "label": FEATURE_LABELS.get(f, f),
+                             "theta": round(theta[f], 4)}
+                            for f in BANDIT_FEATURES],
+            },
+            "habits": self.habits.list(),
+            "memory": [{"text": r.text, "type": r.type, "ts": r.ts}
+                       for r in self.memory.last(20)],
+        }
+
+    def reset_adaptation(self) -> dict[str, Any]:
+        """Сброс весов бандита и скалярных параметров к начальным."""
+        self.bandit.reset()
+        self._meta_set("bandit", json.dumps(self.bandit.state()))
+        self.adaptation.reset(signal="сброс адаптации через UI")
+        return {"ok": True, "current": self.adaptation.get_all()}
+
+
+def _action_label(action: str) -> str:
+    return {"like": "лайк новости", "dislike": "дизлайк новости",
+            "read": "новость прочитана", "hide": "новость скрыта"}[action]

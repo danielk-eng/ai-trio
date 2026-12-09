@@ -4,6 +4,7 @@ from .llm import LLMClient, LLMResponse, LLMSettings
 from .memory import MemoryRecord, MemoryStream
 from .adaptation import AdaptationStore
 from .persona import EmotionalState, PersonaCard
+from .bandit import LinUCB
 
 __all__ = [
     "LLMClient",
@@ -14,4 +15,5 @@ __all__ = [
     "AdaptationStore",
     "EmotionalState",
     "PersonaCard",
+    "LinUCB",
 ]
