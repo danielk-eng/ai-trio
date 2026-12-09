@@ -814,13 +814,22 @@ def _offline_persona_reply(
         ]
         reply = _pick(templates, salt, prev_norm)
 
-    # Длина по характеру/промпту.
-    if short:
+    # Длина по характеру/промпту и стиль по настроению:
+    # при приглушённом настроении — сухие короткие реплики без
+    # восклицаний, на подъёме — восклицания и эмодзи.
+    if short or moody:
         sentences = re.split(r"(?<=[.!?])\s+", reply)
         reply = " ".join(sentences[:2])
-    elif moody and not is_farewell:
-        reply += _pick([
-            f" (у меня сегодня {mood}, так что простишь лаконичность)",
-            "",
-        ], salt + "|mood", prev_norm)
+    if moody:
+        reply = reply.replace("!", ".")
+        if not is_farewell:
+            reply += _pick([
+                f" (у меня сегодня {mood}, так что простишь лаконичность)",
+                "",
+            ], salt + "|mood", prev_norm)
+    elif upbeat:
+        if not re.search(r"[☀-➿\U0001f300-\U0001faff]", reply):
+            reply += _pick([" 🙂", " ✨", " 😊"], salt + "|emoji", prev_norm)
+        if "!" not in reply:
+            reply = reply.rstrip(".") + "!"
     return reply.strip()
