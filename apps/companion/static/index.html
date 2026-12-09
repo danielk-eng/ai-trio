@@ -3,45 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Живой собеседник</title>
+<title>Живая комната</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="layout">
-  <aside class="sidebar">
-    <div class="persona-card">
-      <div class="avatar" id="avatar">М</div>
-      <div>
-        <div class="persona-name" id="persona-name">…</div>
-        <div class="persona-activity" id="persona-activity">…</div>
+<div class="room">
+
+  <!-- Сцена персонажа: «комната» с живым освещением -->
+  <aside class="stage">
+    <div class="scene" id="scene">
+      <div class="scene-glow"></div>
+      <div class="scene-inner">
+        <div class="avatar" id="avatar">М</div>
+        <div class="scene-name" id="persona-name">…</div>
+        <div class="scene-status">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">на связи</span>
+        </div>
+        <div class="scene-activity" id="persona-activity">…</div>
+        <div class="scene-mood">
+          <span class="mood-label" id="emotion-label">…</span>
+          <div class="mood-track"><div class="mood-fill" id="mood-fill"></div></div>
+        </div>
+        <div class="scene-rel">
+          <span>Отношения</span>
+          <div class="rel-bar"><div class="rel-fill" id="rel-fill"></div></div>
+        </div>
       </div>
     </div>
-    <div class="emotion-widget">
-      <div class="emotion-label-row">
-        <span>Настроение</span>
-        <span id="emotion-label" class="emotion-label">…</span>
-      </div>
-      <div class="emotion-map">
-        <div class="emotion-dot" id="emotion-dot"></div>
-        <div class="axis axis-x">спокойное ↔ возбуждённое</div>
-        <div class="axis axis-y">грусть ↔ радость</div>
-      </div>
-      <div class="relationship">
-        <span>Отношения</span>
-        <div class="rel-bar"><div class="rel-fill" id="rel-fill"></div></div>
-      </div>
-    </div>
+
     <nav class="tabs">
       <button class="tab active" data-tab="chat">Чат</button>
       <button class="tab" data-tab="memory">Память</button>
+      <button class="tab" data-tab="diary">Дневник</button>
       <button class="tab" data-tab="persona">Персонаж</button>
+      <button class="tab" data-tab="usercard">Карточка</button>
       <button class="tab" data-tab="adaptation">Адаптация</button>
     </nav>
-    <div class="sidebar-footer">
+
+    <div class="stage-footer">
       <span id="llm-badge" class="badge">…</span>
       <span id="demo-badge" class="badge hidden"
-            title="Стартовые демо-данные — кнопка ↺ убирает всё">демо</span>
+            title="Стартовые демо-данные — ↺ убирает всё">демо</span>
       <div class="footer-actions">
+        <button id="export-btn" class="icon-btn" title="Выгрузить JSON">⇩</button>
+        <button id="import-btn" class="icon-btn" title="Загрузить JSON">⇧</button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
         <button id="theme-toggle" class="icon-btn" title="Сменить тему">◐</button>
         <button id="reset-all" class="icon-btn danger" title="Полный сброс">↺</button>
       </div>
@@ -50,11 +57,11 @@
 
   <main>
     <!-- Чат -->
-    <section id="tab-chat" class="tab-page active">
+    <section id="tab-chat" class="page active">
       <div class="chat-feed" id="chat-feed"></div>
       <div class="typing hidden" id="typing">
         <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-        <span class="typing-text" id="typing-text">печатает…</span>
+        <span class="typing-text">печатает…</span>
       </div>
       <form class="chat-input" id="chat-form">
         <input id="chat-text" type="text" autocomplete="off"
@@ -64,19 +71,34 @@
     </section>
 
     <!-- Память -->
-    <section id="tab-memory" class="tab-page">
+    <section id="tab-memory" class="page">
       <div class="page-head">
-        <h2>Память персонажа</h2>
+        <h2>Память</h2>
         <button class="btn" id="refresh-memory">Обновить</button>
       </div>
       <p class="hint">Memory stream: записи о пользователе, диалогах, событиях
-      жизни и рефлексии. Важность — 1…10.</p>
+      жизни и рефлексии. Булавка — «помнить всегда» (важность 10, запись
+      всегда в контексте).</p>
       <div class="memory-list" id="memory-list"></div>
     </section>
 
-    <!-- Персонаж -->
-    <section id="tab-persona" class="tab-page">
+    <!-- Дневник -->
+    <section id="tab-diary" class="page">
+      <div class="page-head">
+        <h2>Дневник</h2>
+        <button class="btn" id="refresh-diary">Обновить</button>
+      </div>
+      <p class="hint">Персонаж подводит итоги каждого дня — записи
+      появляются на смене даты.</p>
+      <div class="diary-list" id="diary-list"></div>
+    </section>
+
+    <!-- Персонаж + галерея -->
+    <section id="tab-persona" class="page">
       <div class="page-head"><h2>Персонаж</h2></div>
+      <h3>Галерея</h3>
+      <div class="gallery" id="gallery"></div>
+      <h3>Настройки</h3>
       <div class="persona-form">
         <label>Имя
           <input type="text" id="p-name" maxlength="40"></label>
@@ -84,15 +106,35 @@
           <input type="text" id="p-style" maxlength="200"></label>
         <label>Биография
           <textarea id="p-bio" rows="3" maxlength="800"></textarea></label>
-        <h3>Черты характера</h3>
+        <h4>Черты характера</h4>
         <div id="traits-box"></div>
         <button class="btn primary" id="save-persona">Сохранить</button>
         <span id="persona-saved" class="saved-note hidden">Сохранено ✓</span>
       </div>
     </section>
 
+    <!-- Карточка пользователя -->
+    <section id="tab-usercard" class="page">
+      <div class="page-head"><h2>Карточка обо мне</h2></div>
+      <p class="hint">Что персонаж понял о тебе из разговоров. Поля можно
+      править вручную — отредактированное не перезаписывается автоматикой.</p>
+      <div class="persona-form card-form">
+        <label>Имя <input type="text" id="uc-name" maxlength="60"></label>
+        <label>Город <input type="text" id="uc-city" maxlength="80"></label>
+        <label>Работа <input type="text" id="uc-job" maxlength="120"></label>
+        <label>Нравится <span class="mini-hint">по одному на строку</span>
+          <textarea id="uc-likes" rows="3"></textarea></label>
+        <label>Факты <span class="mini-hint">по одному на строку</span>
+          <textarea id="uc-facts" rows="4"></textarea></label>
+        <label>Заметки
+          <textarea id="uc-notes" rows="2" maxlength="400"></textarea></label>
+        <button class="btn primary" id="save-usercard">Сохранить</button>
+        <span id="usercard-saved" class="saved-note hidden">Сохранено ✓</span>
+      </div>
+    </section>
+
     <!-- Адаптация -->
-    <section id="tab-adaptation" class="tab-page">
+    <section id="tab-adaptation" class="page">
       <div class="page-head">
         <h2>Адаптация</h2>
         <button class="btn danger" id="reset-adaptation">Сбросить к начальным</button>
@@ -103,6 +145,8 @@
         <thead><tr><th>Параметр</th><th>Начальное</th><th>Текущее</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
+      <h3>Вехи отношений</h3>
+      <div class="milestones" id="milestones"></div>
       <h3>Журнал изменений</h3>
       <div class="journal" id="journal"></div>
     </section>

@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS memory (
     text TEXT NOT NULL,
     type TEXT NOT NULL DEFAULT 'observation',
     ts REAL NOT NULL,
-    importance INTEGER NOT NULL DEFAULT 5
+    importance INTEGER NOT NULL DEFAULT 5,
+    pinned INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_memory_ts ON memory(ts);
 """
@@ -36,6 +37,7 @@ class MemoryRecord:
     type: str
     ts: float
     importance: int
+    pinned: bool = False
 
     @property
     def age_hours(self) -> float:
@@ -60,6 +62,12 @@ class MemoryStream:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
+        try:  # миграция для баз, созданных до появления pinned
+            self._conn.execute(
+                "ALTER TABLE memory ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            self._conn.commit()
+        except sqlite3.OperationalError:
+            pass
         self.half_life = recency_half_life_hours
         self.w_recency = w_recency
         self.w_importance = w_importance
@@ -88,6 +96,15 @@ class MemoryStream:
         self._conn.commit()
         return int(cur.lastrowid)
 
+    def pin(self, rec_id: int, on: bool = True) -> bool:
+        """«Помнить всегда»: pinned-запись получает importance=10 и всегда
+        попадает в контекст ретрива."""
+        cur = self._conn.execute(
+            "UPDATE memory SET pinned=?, importance=MAX(importance, ?) "
+            "WHERE id=?", (int(on), 10 if on else 1, rec_id))
+        self._conn.commit()
+        return cur.rowcount > 0
+
     # ------------------------------------------------------------------
     # Чтение
     # ------------------------------------------------------------------
@@ -101,6 +118,20 @@ class MemoryStream:
 
     def count(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM memory").fetchone()[0])
+
+    def pinned_all(self) -> list[MemoryRecord]:
+        """Все закреплённые записи (для принудительного включения в контекст)."""
+        rows = self._conn.execute(
+            "SELECT * FROM memory WHERE pinned=1 ORDER BY ts DESC").fetchall()
+        return [self._to_record(r) for r in rows]
+
+    def window(self, start_ts: float, end_ts: float,
+               limit: int = 500) -> list[MemoryRecord]:
+        """Записи в интервале времени (хронологически) — для дневника."""
+        rows = self._conn.execute(
+            "SELECT * FROM memory WHERE ts >= ? AND ts < ? "
+            "ORDER BY ts LIMIT ?", (start_ts, end_ts, limit)).fetchall()
+        return [self._to_record(r) for r in rows]
 
     def last(self, n: int = 20) -> list[MemoryRecord]:
         rows = self._conn.execute(
@@ -131,10 +162,16 @@ class MemoryStream:
         now: float | None = None,
         candidate_limit: int = 200,
     ) -> list[MemoryRecord]:
-        """Top-k записей по взвешенной сумме recency+importance+relevance."""
+        """Top-k записей по взвешенной сумме recency+importance+relevance.
+
+        Закреплённые («помнить всегда») записи идут первыми и не вытесняются
+        очками — они всегда попадают в контекст.
+        """
         now = time.time() if now is None else now
         qwords = content_words(query)
         candidates = self.all(limit=candidate_limit)
+        pinned = [r for r in candidates if r.pinned]
+        pinned_ids = {r.id for r in pinned}
 
         def score(r: MemoryRecord) -> float:
             age_h = max(0.0, (now - r.ts) / 3600.0)
@@ -145,7 +182,9 @@ class MemoryStream:
                     + self.w_importance * importance
                     + self.w_relevance * relevance)
 
-        return sorted(candidates, key=score, reverse=True)[:k]
+        rest = sorted((r for r in candidates if r.id not in pinned_ids),
+                      key=score, reverse=True)[:k]
+        return pinned + rest
 
     # ------------------------------------------------------------------
     # Рефлексия
@@ -201,4 +240,5 @@ class MemoryStream:
         return MemoryRecord(
             id=row["id"], text=row["text"], type=row["type"],
             ts=row["ts"], importance=row["importance"],
+            pinned=bool(row["pinned"]),
         )
