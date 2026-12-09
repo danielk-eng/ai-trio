@@ -18,12 +18,14 @@ import json
 import re
 
 from core.quizgen import (  # noqa: F401  (переэкспорт для совместимости)
-    QUESTION_TYPES, Question, generate_offline, offline_candidates,
-    options_for, questions_as_llm_json, select_questions,
+    BOOL_ANSWERS, QUESTION_TYPES, Question, answer_correct,
+    generate_offline, normalize_answer, offline_candidates,
+    options_for, questions_as_llm_json, select_questions, text_match,
 )
 
 __all__ = [
-    "QUESTION_TYPES", "Question", "QuestionParseError",
+    "BOOL_ANSWERS", "QUESTION_TYPES", "Question", "QuestionParseError",
+    "answer_correct", "normalize_answer", "text_match",
     "build_llm_messages", "parse_llm_questions",
     "generate_offline", "offline_candidates", "options_for",
     "select_questions", "questions_as_llm_json",
@@ -58,7 +60,10 @@ def build_llm_messages(
             "\"difficulty\": 1|2|3}. Требования: вопросы только по "
             "содержанию текста; answer — короткий точный ответ; "
             "дистракторы правдоподобные, но неверные и не совпадающие "
-            "с ответом; explanation — одно предложение из текста.")},
+            "с ответом; explanation — одно предложение из текста. "
+            "Особые типы: «верно/неверно» — утверждение, answer строго "
+            "«Верно» или «Неверно», distractors пустой; «текст» — "
+            "вопрос со свободным вводом ответа, distractors пустой.")},
         {"role": "user", "content": (
             f"Тема статьи: «{title}». Составь {count} {difficulty_label} "
             f"вопросов по тексту ниже.{hint}\n\n{text}")},
@@ -113,6 +118,15 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s.strip().lower())
 
 
+_TYPE_ALIASES = {
+    "верно/неверно": "верно/неверно", "правда/ложь": "верно/неверно",
+    "истина/ложь": "верно/неверно", "bool": "верно/неверно",
+    "boolean": "верно/неверно", "tf": "верно/неверно",
+    "текст": "текст", "ввод": "текст", "ввод текста": "текст",
+    "text": "текст", "open": "текст", "open-ended": "текст",
+}
+
+
 def _clean_item(it) -> Question | None:
     if not isinstance(it, dict):
         return None
@@ -130,11 +144,17 @@ def _clean_item(it) -> Question | None:
             continue
         seen.add(_norm(d))
         distractors.append(d)
-    if len(distractors) < 2:
-        return None
     qtype = str(it.get("type") or it.get("qtype") or "факт").lower()
+    qtype = _TYPE_ALIASES.get(qtype, qtype)
     if qtype not in QUESTION_TYPES:
         qtype = "факт"
+    if qtype == "верно/неверно":
+        # Приводим ответ к «Верно»/«Неверно» и фиксируем опции.
+        neg = {"неверно", "нет", "ложь", "false", "no"}
+        answer = "Неверно" if _norm(answer) in neg else "Верно"
+        distractors = ["Неверно" if answer == "Верно" else "Верно"]
+    elif qtype != "текст" and len(distractors) < 2:
+        return None
     try:
         difficulty = int(it.get("difficulty", 2))
     except (TypeError, ValueError):

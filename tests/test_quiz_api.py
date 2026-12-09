@@ -36,8 +36,10 @@ def _answers_for(client, quiz_id, results_wanted="all_right"):
         probe = client.post(f"/api/quizzes/{quiz_id}/check",
                             json={"index": q["i"], "chosen": None}).json()
         right = probe["answer"]
-        answers.append(right if results_wanted == "all_right"
-                       else next(o for o in q["options"] if o != right))
+        answers.append(
+            right if results_wanted == "all_right"
+            else next((o for o in q["options"] if o != right),
+                      "заведомо неверный ответ"))
     return answers
 
 

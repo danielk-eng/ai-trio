@@ -33,13 +33,19 @@ def test_offline_generates_valid_questions():
     qs = Q.generate_offline("Байкал", TEXT, 5, 2.0, rng=random.Random(7))
     assert len(qs) == 5
     for q in qs:
-        assert "___" in q.question
-        assert q.answer and len(q.distractors) == 3
-        assert q.answer not in q.distractors
-        assert len({_norm(d) for d in q.distractors}) == 3
         assert q.qtype in Q.QUESTION_TYPES
         assert 1 <= q.difficulty <= 3
         assert q.explanation
+        if q.format == "bool":
+            assert q.answer in Q.BOOL_ANSWERS
+            continue
+        assert "___" in q.question
+        assert q.answer
+        if q.format == "text":
+            continue
+        assert len(q.distractors) == 3
+        assert q.answer not in q.distractors
+        assert len({_norm(d) for d in q.distractors}) == 3
 
 
 def test_offline_dedupes_and_caps_per_sentence():

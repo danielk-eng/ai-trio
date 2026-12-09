@@ -41,6 +41,7 @@ class WikiArticle:
     text: str         # полный экстракт (или summary, если полный недоступен)
     url: str
     demo: bool = False
+    thumbnail: str = ""   # иллюстрация-подсказка (page summary thumbnail)
 
 
 def _ok_article(name: str) -> bool:
@@ -95,6 +96,7 @@ async def fetch_article(article: str,
         j = resp.json()
         title = j.get("title") or key
         summary = (j.get("extract") or "").strip()
+        thumbnail = ((j.get("thumbnail") or {}).get("source") or "")
         url = ((j.get("content_urls") or {}).get("desktop") or {}).get("page") \
             or f"https://ru.wikipedia.org/wiki/{urllib.parse.quote(key)}"
         text = summary
@@ -115,7 +117,8 @@ async def fetch_article(article: str,
         if not text:
             raise RuntimeError(f"Статья «{article}» пуста или не найдена")
         return WikiArticle(article=article, title=title, summary=summary,
-                           text=text[:ARTICLE_TEXT_MAX], url=url)
+                           text=text[:ARTICLE_TEXT_MAX], url=url,
+                           thumbnail=thumbnail)
 
 
 async def fetch_any(article: str) -> WikiArticle:
@@ -132,6 +135,21 @@ def load_demo_topics() -> tuple[list[dict], str]:
     return list(data["topics"]), str(data.get("day") or "")
 
 
+def _demo_thumbnail(title: str) -> str:
+    """Локальная «иллюстрация» для демо-статей — SVG с первой буквой."""
+    letter = (title.strip() or "?")[0].upper()
+    svg = (
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<rect width='320' height='200' fill='#e8dcc0'/>"
+        "<rect x='6' y='6' width='308' height='188' fill='none' "
+        "stroke='#8a7a55' stroke-width='2'/>"
+        f"<text x='160' y='140' font-family='Georgia,serif' "
+        f"font-size='120' fill='#5d4f33' text-anchor='middle'>{letter}"
+        "</text></svg>")
+    return ("data:image/svg+xml;base64,"
+            + __import__("base64").b64encode(svg.encode()).decode())
+
+
 def load_demo_article(article: str) -> WikiArticle | None:
     data = json.loads(DEMO_ARTICLES_FILE.read_text(encoding="utf-8"))
     want = article.strip().replace("_", " ").lower()
@@ -140,7 +158,9 @@ def load_demo_article(article: str) -> WikiArticle | None:
             return WikiArticle(
                 article=key, title=rec["title"], summary=rec["summary"],
                 text=rec["text"], url=f"https://ru.wikipedia.org/wiki/"
-                f"{urllib.parse.quote(key)}", demo=True)
+                f"{urllib.parse.quote(key)}", demo=True,
+                thumbnail=rec.get("thumbnail") or _demo_thumbnail(
+                    rec["title"]))
     return None
 
 
