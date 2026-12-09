@@ -105,3 +105,40 @@ def test_stream_endpoint(client):
     assert "data:" in body
     assert '"type": "delta"' in body or '"type":"delta"' in body
     assert '"type": "done"' in body or '"type":"done"' in body
+
+
+# ----------------------------------------------------------------------
+# Демо-контент первого запуска
+# ----------------------------------------------------------------------
+
+def test_demo_seed_marks_and_greeting(client):
+    s = client.get("/api/state").json()
+    assert s["demo"] is True
+
+    mem = client.get("/api/memory").json()["memory"]
+    demo = [m for m in mem if m["type"] == "demo"]
+    assert len(demo) >= 4, "демо: события жизни + записи о себе"
+    assert any("[жизнь]" in m["text"] for m in demo)
+
+    # персонаж здоровается первым осмысленным сообщением
+    pending = client.get("/api/messages/pending").json()["messages"]
+    assert pending and "Привет" in pending[0]["text"]
+    assert s["persona"]["name"] in pending[0]["text"]
+
+
+def test_demo_removed_by_full_reset(client):
+    client.post("/api/reset")
+    s = client.get("/api/state").json()
+    assert s["demo"] is False
+    assert client.get("/api/memory").json()["memory"] == []
+    assert client.get("/api/messages").json()["messages"] == []
+
+
+def test_demo_not_reseeded_after_reset(tmp_path):
+    d = tmp_path / "data_demo_off"
+    with TestClient(create_app(data_dir=d)) as c:
+        c.post("/api/reset")
+        assert c.get("/api/state").json()["demo"] is False
+    with TestClient(create_app(data_dir=d)) as c2:
+        assert c2.get("/api/state").json()["demo"] is False
+        assert c2.get("/api/memory").json()["memory"] == []

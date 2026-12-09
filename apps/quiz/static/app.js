@@ -212,6 +212,20 @@ async function finishQuiz() {
 }
 
 /* ---------- история ---------- */
+async function showReview(id, title = "") {
+  const r = await api(`/api/quizzes/${id}/result`);
+  $("#history-detail").innerHTML = `
+    <h3 style="margin:14px 0 10px">Разбор «${title}» — ${r.score}/${r.total}</h3>` +
+    r.results.map((x) => `
+      <div class="review-item">
+        <div class="rq">${x.i + 1}. ${x.question}</div>
+        <div class="ra ${x.correct ? "ok" : "no"}">${x.correct ? "✓" : "✗"} ваш ответ: ${x.chosen ?? "—"}</div>
+        ${x.correct ? "" : `<div class="ra ok">правильно: ${x.answer}</div>`}
+        ${x.explanation ? `<div class="exp">${x.explanation}</div>` : ""}
+      </div>`).join("");
+  $("#history-detail").scrollIntoView({ behavior: "smooth" });
+}
+
 async function loadHistory() {
   const data = await api("/api/history");
   const list = $("#history-list");
@@ -248,19 +262,7 @@ async function loadHistory() {
       renderQuestion();
     });
     const rv = row.querySelector('[data-act="review"]');
-    if (rv) rv.addEventListener("click", async () => {
-      const r = await api(`/api/quizzes/${q.id}/result`);
-      $("#history-detail").innerHTML = `
-        <h3 style="margin:14px 0 10px">Разбор «${q.title}» — ${r.score}/${r.total}</h3>` +
-        r.results.map((x) => `
-          <div class="review-item">
-            <div class="rq">${x.i + 1}. ${x.question}</div>
-            <div class="ra ${x.correct ? "ok" : "no"}">${x.correct ? "✓" : "✗"} ваш ответ: ${x.chosen ?? "—"}</div>
-            ${x.correct ? "" : `<div class="ra ok">правильно: ${x.answer}</div>`}
-            ${x.explanation ? `<div class="exp">${x.explanation}</div>` : ""}
-          </div>`).join("");
-      $("#history-detail").scrollIntoView({ behavior: "smooth" });
-    });
+    if (rv) rv.addEventListener("click", () => showReview(q.id, q.title));
     list.appendChild(row);
   }
 }
@@ -311,3 +313,39 @@ $("#ad-reset").addEventListener("click", async () => {
 /* ---------- init ---------- */
 loadHealth();
 loadTopics();
+// глубокие ссылки: ?tab=topics|quiz|history|adaptation,
+// ?quiz=<id>&i=<n>&choose=<вариант> — прохождение вопроса,
+// ?review=<id> — разбор завершённой викторины в истории.
+{
+  const qp = new URLSearchParams(location.search);
+  const tab = qp.get("tab");
+  const reviewId = +(qp.get("review") || 0);
+  if (reviewId) {
+    // разбор: сначала догружаем историю (она чистит #history-detail),
+    // потом показываем разбор — иначе loadHistory затрёт его
+    showTab("history");
+    loadHistory().then(() => showReview(reviewId));
+  } else if (tab) {
+    document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
+  }
+  const qid = +(qp.get("quiz") || 0);
+  if (qid) {
+    api(`/api/quizzes/${qid}`).then(async (q) => {
+      quiz = q;
+      qIndex = +(qp.get("i") || 0);
+      answers = new Array(q.questions.length).fill(null);
+      $("#quiz-empty").classList.add("hidden");
+      $("#quiz-result").classList.add("hidden");
+      $("#quiz-play").classList.remove("hidden");
+      $("#quiz-title").textContent = "«" + q.title + "»";
+      $("#quiz-gen").textContent = GEN_LABEL[q.generator] || q.generator;
+      showTab("quiz");
+      renderQuestion();
+      const choose = qp.get("choose");
+      if (choose) {
+        const btns = [...document.querySelectorAll(".opt-btn")];
+        (btns.find((b) => b.textContent === choose) || btns[0])?.click();
+      }
+    }).catch(() => {});
+  }
+}

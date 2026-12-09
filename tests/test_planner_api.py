@@ -142,7 +142,8 @@ def test_quick_event_offline_parser(client):
                     json={"text": "завтра в 15:00 встреча с Петей"})
     assert r.status_code == 200
     j = r.json()
-    assert j["parsed_by"] == "regex"
+    # Без ключа разбор делает офлайн-движок core/llm (внутри — calparse).
+    assert j["parsed_by"] == "offline"
     d = datetime.fromtimestamp(j["event"]["start_ts"])
     assert d.hour == 15
 
@@ -164,7 +165,8 @@ def test_habits_flow_and_adaptation_log(client):
     assert any(k.startswith("habit_p:зарядка") for k in ad["current"])
 
     client.post(f"/api/habits/{hid}/mark", json={"done": False})
-    h = client.get("/api/habits").json()["habits"][0]
+    h = next(x for x in client.get("/api/habits").json()["habits"]
+             if x["id"] == hid)
     assert h["today_done"] is False
 
 
@@ -198,3 +200,48 @@ def _week_bounds():
     now = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     monday = now - timedelta(days=now.weekday())
     return monday.timestamp(), (monday + timedelta(days=7)).timestamp()
+
+
+# ----------------------------------------------------------------------
+# Демо-контент первого запуска
+# ----------------------------------------------------------------------
+
+def test_demo_seed_on_fresh_db(client):
+    j = client.get("/api/habits").json()
+    assert j["demo"] is True
+    assert len(j["habits"]) == 3
+    assert all(h["overall_p"] > 0.3 for h in j["habits"])
+    assert any(h["streak"] >= 3 for h in j["habits"]), \
+        "у демо-привычек видна серия за неделю"
+
+    t0, t1 = _week_bounds()
+    ev = client.get(f"/api/events?t0={t0}&t1={t1}").json()
+    assert ev["demo"] is True
+    assert len(ev["events"]) >= 3, "демо-события сегодня/завтра + повтор"
+
+
+def test_demo_reset_keeps_user_data(client):
+    client.post("/api/habits", json={"name": "моя привычка"})
+    t0, t1 = _week_bounds()
+    client.post("/api/demo/reset")
+
+    j = client.get("/api/habits").json()
+    assert j["demo"] is False
+    assert [h["name"] for h in j["habits"]] == ["моя привычка"]
+
+    ev = client.get(f"/api/events?t0={t0}&t1={t1}").json()
+    assert ev["demo"] is False
+    assert all(e["notes"] != "демо" for e in ev["events"])
+
+
+def test_demo_not_reseeded_after_reset(tmp_path, monkeypatch):
+    async def no_net(sources, timeout=10.0):
+        return [], {}
+    monkeypatch.setattr(feeds, "fetch_sources", no_net)
+    d = tmp_path / "data_demo_off"
+    with TestClient(create_app(data_dir=d)) as c:
+        c.post("/api/demo/reset")
+        assert c.get("/api/habits").json()["demo"] is False
+    with TestClient(create_app(data_dir=d)) as c2:
+        assert c2.get("/api/habits").json()["demo"] is False
+        assert c2.get("/api/habits").json()["habits"] == []

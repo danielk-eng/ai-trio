@@ -112,6 +112,7 @@ class PlannerEngine:
         raw = self._meta_get("bandit")
         if raw:
             self.bandit.load_state(json.loads(raw))
+        self._seed_demo()
 
     # ------------------------------------------------------------------
     # meta
@@ -128,6 +129,102 @@ class PlannerEngine:
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, value))
         self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Демо-контент первого запуска
+    # ------------------------------------------------------------------
+
+    @property
+    def demo_content(self) -> bool:
+        """Признак, что в приложении лежат стартовые демо-данные."""
+        return self._meta_get("demo_seed") == "1"
+
+    def _seed_demo(self) -> None:
+        """На первом старте (пустая БД) приложение уже «живое»:
+
+        три привычки с недельной историей отметок и пара событий
+        в календаре на сегодня/завтра. Идентификаторы демо-строк
+        хранятся в meta — кнопка «Убрать демо-контент» удаляет их,
+        не трогая данные пользователя.
+        """
+        if self._meta_get("demo_seed") is not None:
+            return
+        n_habits = self._conn.execute(
+            "SELECT COUNT(*) c FROM habits").fetchone()["c"]
+        n_events = self._conn.execute(
+            "SELECT COUNT(*) c FROM events").fetchone()["c"]
+        if n_habits or n_events:
+            self._meta_set("demo_seed", "0")
+            return
+        today = date.today()
+        habit_ids = []
+        # (имя, отметки по дням назад: True выполнено, False пропуск)
+        for name, marks in [
+            ("Вода — 8 стаканов", {0: 1, 1: 1, 2: 1, 3: 1, 4: 1,
+                                   5: 1, 6: 1}),
+            ("Прогулка 30 минут", {1: 1, 2: 1, 3: 0, 4: 1,
+                                     5: 1, 6: 0}),
+            ("Чтение перед сном", {0: 0, 1: 1, 2: 1, 4: 1, 5: 0, 6: 1}),
+        ]:
+            hid = self.habits.create(name)
+            habit_ids.append(hid)
+            for days_ago, done in marks.items():
+                d = today - timedelta(days=days_ago)
+                self.habits.mark(hid, d.isoformat(), bool(done))
+
+        def at(d: date, h: int, m: int = 0) -> float:
+            return datetime(d.year, d.month, d.day, h, m).timestamp()
+
+        tomorrow = today + timedelta(days=1)
+        run_day = today if datetime.now().hour < 19 else tomorrow
+        event_ids = [
+            self._insert_event("Пробежка в парке", at(run_day, 19, 0),
+                               duration=2700, notes="демо"),
+            self._insert_event("Планёрка с командой", at(tomorrow, 10, 0),
+                               duration=1800, notes="демо"),
+            self._insert_event("Английский — онлайн", at(today, 18, 30),
+                               duration=3600, repeat=[0, 2, 4],
+                               notes="демо"),
+        ]
+        self.memory.add(
+            "[привычки] демо-история: отметки за неделю для трёх привычек",
+            type="demo", importance=3)
+        self.memory.add(
+            "[календарь] демо-события на сегодня и завтра",
+            type="demo", importance=3)
+        self._meta_set("demo_seed", "1")
+        self._meta_set("demo_ids", json.dumps(
+            {"habits": habit_ids, "events": event_ids}))
+
+    def _insert_event(self, title: str, start_ts: float,
+                      duration: float | None = None,
+                      repeat: list[int] | None = None,
+                      notes: str = "") -> int:
+        cur = self._conn.execute(
+            "INSERT INTO events(title, start_ts, end_ts, repeat_weekdays, "
+            "notes) VALUES (?,?,?,?,?)",
+            (title, start_ts,
+             start_ts + duration if duration else None,
+             json.dumps(sorted(repeat)) if repeat else None, notes))
+        self._conn.commit()
+        return int(cur.lastrowid)
+
+    def clear_demo(self) -> dict[str, Any]:
+        """Удаляет демо-данные (привычки, события, демо-записи памяти)."""
+        raw = self._meta_get("demo_ids")
+        if self.demo_content and raw:
+            ids = json.loads(raw)
+            for hid in ids.get("habits", []):
+                self._conn.execute(
+                    "DELETE FROM habit_marks WHERE habit_id=?", (hid,))
+                self._conn.execute(
+                    "DELETE FROM habits WHERE id=?", (hid,))
+            for eid in ids.get("events", []):
+                self._conn.execute("DELETE FROM events WHERE id=?", (eid,))
+        self._conn.execute("DELETE FROM memory WHERE type='demo'")
+        self._conn.commit()
+        self._meta_set("demo_seed", "0")
+        return {"ok": True, "demo": False}
 
     # ------------------------------------------------------------------
     # Новости: загрузка и кэш
@@ -244,26 +341,28 @@ class PlannerEngine:
                             signal=signal)
 
     async def summarize(self, article_id: int) -> dict[str, Any]:
-        """Резюме новости в один абзац: LLM или первые предложения."""
+        """Резюме новости в один абзац: LLM или офлайн-пересказ."""
         row = self._conn.execute(
             "SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
         if row is None:
             raise KeyError("Новость не найдена")
         text = f"{row['title']}. {row['summary'] or ''}".strip()
-        if not self.llm.offline:
-            try:
-                resp = await self.llm.chat([
-                    {"role": "system", "content":
-                     "Суммируй новость одним абзацем (2-3 предложения) "
-                     "по-русски, без воды."},
-                    {"role": "user", "content": text},
-                ], temperature=0.3, max_tokens=250)
-                if resp.content.strip():
-                    return {"summary": resp.content.strip(), "offline": False}
-            except Exception:
-                pass
+        try:
+            # В офлайне core/llm отвечает пересказом первых предложений.
+            resp = await self.llm.chat([
+                {"role": "system", "content":
+                 "Суммируй новость одним абзацем (2-3 предложения) "
+                 "по-русски, без воды."},
+                {"role": "user", "content": text},
+            ], temperature=0.3, max_tokens=250)
+            if resp.content.strip():
+                return {"summary": resp.content.strip(),
+                        "offline": resp.offline}
+        except Exception:
+            pass
         sentences = re.split(r"(?<=[.!?])\s+", text)
-        return {"summary": " ".join(sentences[:2]).strip(), "offline": True}
+        return {"summary": " ".join(sentences[:2]).strip(),
+                "offline": True}
 
     # ------------------------------------------------------------------
     # Календарь
@@ -358,38 +457,42 @@ class PlannerEngine:
         return out
 
     async def parse_event(self, text: str) -> dict[str, Any]:
-        """NLU события: LLM-разбор в JSON, фолбэк — regex-парсер."""
-        if not self.llm.offline:
-            try:
-                now_dt = datetime.now()
-                resp = await self.llm.chat([
-                    {"role": "system", "content":
-                     "Разбери фразу в событие календаря. Сегодня "
-                     f"{now_dt.date().isoformat()} ({DOW_NAMES[now_dt.weekday()]}). "
-                     "Ответь ТОЛЬКО JSON без пояснений: {\"title\": str, "
-                     "\"date\": \"YYYY-MM-DD\" или null (null = сегодня), "
-                     "\"time\": \"HH:MM\" или null (null = 09:00), "
-                     "\"weekdays\": [0..6, пн=0] или null}."},
-                    {"role": "user", "content": text},
-                ], temperature=0.0, max_tokens=150)
-                m = re.search(r"\{.*\}", resp.content, re.DOTALL)
-                if m:
-                    d = json.loads(m.group(0))
-                    if d.get("title"):
-                        day = date.fromisoformat(d["date"]) \
-                            if d.get("date") else date.today()
-                        hh, mm = (d.get("time") or "09:00").split(":")
-                        start = datetime(day.year, day.month, day.day,
-                                         int(hh), int(mm))
-                        return {"event": {
-                            "title": str(d["title"])[:120],
-                            "start_ts": start.timestamp(),
-                            "repeat_weekdays": sorted(set(
-                                int(x) for x in (d.get("weekdays") or [])
-                                if 0 <= int(x) <= 6)),
-                        }, "parsed_by": "llm"}
-            except Exception:
-                pass
+        """NLU события: LLM-разбор в JSON, фолбэк — regex-парсер.
+
+        В офлайн-режиме core/llm отвечает JSON той же схемы (внутри —
+        тот же core.calparse), поэтому ветка едина для сети и офлайна;
+        результат тогда помечается parsed_by="offline".
+        """
+        try:
+            now_dt = datetime.now()
+            resp = await self.llm.chat([
+                {"role": "system", "content":
+                 "Разбери фразу в событие календаря. Сегодня "
+                 f"{now_dt.date().isoformat()} ({DOW_NAMES[now_dt.weekday()]}). "
+                 "Ответь ТОЛЬКО JSON без пояснений: {\"title\": str, "
+                 "\"date\": \"YYYY-MM-DD\" или null (null = сегодня), "
+                 "\"time\": \"HH:MM\" или null (null = 09:00), "
+                 "\"weekdays\": [0..6, пн=0] или null}."},
+                {"role": "user", "content": text},
+            ], temperature=0.0, max_tokens=150)
+            m = re.search(r"\{.*\}", resp.content, re.DOTALL)
+            if m:
+                d = json.loads(m.group(0))
+                if d.get("title"):
+                    day = date.fromisoformat(d["date"]) \
+                        if d.get("date") else date.today()
+                    hh, mm = (d.get("time") or "09:00").split(":")
+                    start = datetime(day.year, day.month, day.day,
+                                     int(hh), int(mm))
+                    return {"event": {
+                        "title": str(d["title"])[:120],
+                        "start_ts": start.timestamp(),
+                        "repeat_weekdays": sorted(set(
+                            int(x) for x in (d.get("weekdays") or [])
+                            if 0 <= int(x) <= 6)),
+                    }, "parsed_by": "offline" if resp.offline else "llm"}
+        except Exception:
+            pass
         parsed = calparse.parse_event_text(text)
         if parsed is None:
             return {"event": None, "parsed_by": "none"}

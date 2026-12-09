@@ -40,6 +40,13 @@ _REFLECT_EVERY = 8      # рефлексия раз в K сообщений по
 _HISTORY_TAIL = 12      # сколько последних реплик идёт в контекст
 _MEMORY_TOP_K = 5       # сколько воспоминаний подмешивается в промпт
 
+
+def _today_at(now: float, hour: int, minute: int) -> float:
+    """Timestamp сегодняшнего часа/минуты по локальному времени."""
+    import datetime as _dt
+    d = _dt.datetime.fromtimestamp(now)
+    return _dt.datetime(d.year, d.month, d.day, hour, minute).timestamp()
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,6 +84,7 @@ class CompanionEngine:
         self._ticker: asyncio.Task | None = None
         self.persona = self._load_persona()
         self.emotion = self._load_emotion()
+        self._seed_demo()
 
     # ------------------------------------------------------------------
     # Состояние: персона и эмоции в meta
@@ -115,6 +123,57 @@ class CompanionEngine:
             return EmotionalState.from_dict(json.loads(raw), *base)
         return EmotionalState(baseline_valence=base[0],
                               baseline_arousal=base[1])
+
+    # ------------------------------------------------------------------
+    # Демо-контент первого запуска
+    # ------------------------------------------------------------------
+
+    @property
+    def demo_content(self) -> bool:
+        """Признак, что в приложении лежат стартовые демо-данные."""
+        return self._meta_get("demo_seed") == "1"
+
+    def _seed_demo(self) -> None:
+        """На первом старте (пустая БД) персонаж уже «живой»:
+
+        пара событий дня в воспоминаниях, записи о себе и первое
+        приветствие. Все записи помечены type="demo" и удаляются
+        кнопкой полного сброса (↺).
+        """
+        if self._meta_get("demo_seed") is not None:
+            return                      # демо уже посеяно или снято сбросом
+        has_history = self._conn.execute(
+            "SELECT 1 FROM messages LIMIT 1").fetchone()
+        if has_history or self.memory.count():
+            self._meta_set("demo_seed", "0")   # база не пустая — не сеем
+            return
+        now = time.time()
+        for ts, text, activity in [
+            (_today_at(now, 7, 40), "Нашла на антресолях старый "
+             "скетчбук — там зарисовки двухлетней давности", "утренние дела"),
+            (_today_at(now, 8, 30), "Сделала идеальную яичницу — "
+             "редкое везение", "завтрак"),
+            (_today_at(now, 11, 20), "Клиент в восторге от эскиза "
+             "и написал длинный отзыв", "работа"),
+        ]:
+            self.memory.add(f"[жизнь] {text} (занятие: {activity})",
+                            type="demo", importance=4,
+                            ts=min(ts, now - 60))
+        self.memory.add(
+            "О себе: живу в небольшом городе, работаю "
+            "иллюстратором-фрилансером", type="demo", importance=6,
+            ts=now - 3600)
+        self.memory.add(
+            "О себе: люблю утренний кофе, акварельные скетчи "
+            "и длинные прогулки", type="demo", importance=6,
+            ts=now - 3500)
+        activity = self.current_activity()["self"]
+        self._add_message(
+            "character",
+            f"Привет! Я {self.persona.name}. Сейчас {activity} — "
+            "заглядывай поболтать, я на связи.",
+            ts=now - 300, pending=True)
+        self._meta_set("demo_seed", "1")
 
     def _save_emotion(self) -> None:
         self._meta_set("emotion", json.dumps(self.emotion.to_dict()))
@@ -243,7 +302,8 @@ class CompanionEngine:
         "смотрю|слушаю|пишу|рисую|готовлю|гуляю|думаю|хочу|могу|собираюсь|"
         "планирую|решил|решила|начал|начала|закончил|закончила|устал|устала|"
         "проснулся|проснулась|встал|встала|лежу|стою|лечу|бегу|плыву|везу|"
-        "несу|веду|люблю|ненавижу|мечтаю|надеюсь|боюсь|жду|знаю|помню|верю"
+        "несу|веду|люблю|обожаю|ненавижу|увлекаюсь|предпочитаю|ценю|"
+        "мечтаю|надеюсь|боюсь|жду|знаю|помню|верю"
     )
 
     @classmethod
@@ -421,3 +481,5 @@ class CompanionEngine:
         self._meta_set("last_slot",
                        str(time.time() // life.HOUR * life.HOUR))
         self._meta_set("user_msg_count", "0")
+        # после сброса демо-контент не воскресает при следующем старте
+        self._meta_set("demo_seed", "0")
