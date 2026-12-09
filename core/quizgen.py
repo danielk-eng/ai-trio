@@ -27,7 +27,12 @@ from dataclasses import asdict, dataclass
 
 QUESTION_TYPES = (
     "факт", "дата", "число", "персона", "место", "событие", "термин",
+    "верно/неверно", "текст",
 )
+
+# Форматы ответа выводятся из типа: «верно/неверно» — два варианта,
+# «текст» — свободный ввод с проверкой по нормализации.
+BOOL_ANSWERS = ("Верно", "Неверно")
 
 
 @dataclass
@@ -38,13 +43,26 @@ class Question:
     explanation: str = ""
     qtype: str = "факт"
     difficulty: int = 2
+    accepted: list[str] | None = None   # альтернативные формы ответа (текст)
+    flagged: bool = False              # помечен «плохим» в редакторе
+    source: str = ""                   # статья-источник (для смешанных викторин)
     span_key: str = ""           # служебный: предложение-источник (для дедупликации)
     rank: float = 0.0            # информативность источника (для отбора)
+
+    @property
+    def format(self) -> str:
+        if self.qtype == "верно/неверно":
+            return "bool"
+        if self.qtype == "текст":
+            return "text"
+        return "choice"
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("span_key", None)
         d.pop("rank", None)
+        d["accepted"] = list(self.accepted or [])
+        d["format"] = self.format
         return d
 
     @classmethod
@@ -54,7 +72,10 @@ class Question:
             distractors=[str(x) for x in d.get("distractors", [])],
             explanation=str(d.get("explanation", "")),
             qtype=str(d.get("qtype", "факт")),
-            difficulty=int(d.get("difficulty", 2)))
+            difficulty=int(d.get("difficulty", 2)),
+            accepted=[str(x) for x in d.get("accepted", [])],
+            flagged=bool(d.get("flagged", False)),
+            source=str(d.get("source", "")))
 
 
 # ======================================================================
@@ -146,6 +167,103 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s.strip().lower())
 
 
+# ======================================================================
+# Проверка ответов: выбор / верно-неверно / свободный ввод
+# ======================================================================
+
+_BOOL_TRUE = {"верно", "да", "истина", "правда", "true", "yes", "1", "т",
+              "в"}
+_BOOL_FALSE = {"неверно", "нет", "ложь", "неправда", "false", "no", "0",
+               "н"}
+
+_ANS_PUNCT = re.compile(r"[«»\"'.,;:!?()\[\]{}—–\-/\\|]")
+
+
+def normalize_answer(s: str) -> str:
+    """Нормализация для свободного ввода: регистр, ё, пунктуация, пробелы."""
+    s = _ACCENT_RE.sub("", s.strip().lower().replace("ё", "е"))
+    s = _ANS_PUNCT.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _levenshtein(a: str, b: str, limit: int = 2) -> int:
+    """Расстояние редактирования с ранним выходом за limit."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            v = min(prev[j] + 1, cur[j - 1] + 1,
+                    prev[j - 1] + (ca != cb))
+            cur.append(v)
+            row_min = min(row_min, v)
+        if row_min > limit:
+            return limit + 1
+        prev = cur
+    return prev[-1]
+
+
+def _num_value(s: str) -> float | None:
+    try:
+        return float(s.replace(" ", "").replace(" ", "")
+                    .replace(",", "."))
+    except ValueError:
+        return None
+
+
+def text_match(answer: str, chosen: str,
+               accepted: list[str] | None = None) -> bool:
+    """Совпадение свободного ответа с эталоном с допуском.
+
+    Считаются верными: точное совпадение после нормализации, любая из
+    альтернативных форм, численное равенство («20 %» = «20»),
+    опечатка в 1 символ для ответов длиннее 4 знаков, подмножество
+    слов («Ангара» для «река Ангара»).
+    """
+    na = normalize_answer(answer)
+    nc = normalize_answer(chosen)
+    if not na or not nc:
+        return False
+    forms = [na] + [normalize_answer(a) for a in (accepted or [])]
+    if nc in forms:
+        return True
+    va, vc = _num_value(na), _num_value(nc)
+    if va is not None and vc is not None:
+        return abs(va - vc) < 1e-9
+    for f in forms:
+        if len(f) >= 5 and _levenshtein(nc, f, 1) <= 1:
+            return True
+        fa, fc = set(f.split()), set(nc.split())
+
+        def _significant(ws: set[str]) -> bool:
+            return all(len(w) >= 4 or _num_value(w) is not None
+                       for w in ws)
+
+        if fc and len(fc) <= len(fa) and fc <= fa and _significant(fc):
+            return True                 # часть ответа: «Ангара» → «река Ангара»
+        if fa and fa <= fc and _significant(fa):
+            return True
+    return False
+
+
+def answer_correct(q: Question, chosen: str | None) -> bool:
+    """Проверка ответа с учётом формата вопроса."""
+    if chosen is None:
+        return False
+    if q.format == "bool":
+        n = normalize_answer(chosen)
+        if n in _BOOL_TRUE:
+            n = "верно"
+        elif n in _BOOL_FALSE:
+            n = "неверно"
+        return n == normalize_answer(q.answer)
+    if q.format == "text":
+        return text_match(q.answer, chosen, q.accepted)
+    return _norm(chosen) == _norm(q.answer)
+
+
 def split_sentences(text: str) -> list[str]:
     """Предложения текста, пригодные для вопросов.
 
@@ -177,7 +295,7 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
-def _cloze(sentence: str, start: int, end: int) -> str:
+def _cloze_parts(sentence: str, start: int, end: int) -> tuple[str, str]:
     before = sentence[:start].rstrip(" ,;:")
     after = sentence[end:].lstrip(" ,;:")
     if len(before) > 100:
@@ -185,10 +303,24 @@ def _cloze(sentence: str, start: int, end: int) -> str:
     if len(after) > 100:
         after = re.sub(r"[\W_]+$", "",
                        after[:100].rsplit(" ", 1)[0]) + "…"
+    return before, after
+
+
+def _cloze(sentence: str, start: int, end: int) -> str:
+    before, after = _cloze_parts(sentence, start, end)
     if before:
         return ("Восстановите пропуск в фразе из статьи: "
                 f"«{before} ___ {after}»")
     return f"Восстановите пропуск в начале фразы из статьи: «___ {after}»"
+
+
+def _cloze_text(sentence: str, start: int, end: int) -> str:
+    """Вопрос со свободным вводом: пропуск нужно впечатать."""
+    before, after = _cloze_parts(sentence, start, end)
+    if before:
+        return (f"Впишите пропущенное в фразе из статьи: "
+                f"«{before} ___ {after}»")
+    return f"Впишите пропущенное в начале фразы из статьи: «___ {after}»"
 
 
 def _sentence_rank(sentence: str, index: int, n_facts: int) -> float:
@@ -391,6 +523,42 @@ def _entity_distractors(ent: str, pool_by_type: dict[str, list[str]],
 # Извлечение кандидатов
 # ======================================================================
 
+def _tf_statement(s: str, start: int, end: int, kind: str, m,
+                  ents_pool: dict[str, list[str]],
+                  rng: random.Random) -> str | None:
+    """Ложное утверждение для «верно/неверно»: факт заменяется
+    правдоподобным дистрактором. None — исказить не удалось."""
+    raw = (m.group(0) if kind == "date" else m.group(1)).strip()
+    if kind == "year":
+        repl = str(int(raw) + rng.choice(
+            (-20, -10, -5, -3, -2, -1, 1, 2, 3, 5, 10, 20)))
+    elif kind == "date":
+        mm = re.match(r"(\d{1,2})\s+(\S+)\s+(\d{4})", raw)
+        if not mm:
+            return None
+        day, month, year = mm.groups()
+        repl = f"{day} {month} {int(year) + rng.choice((-10, -5, -1, 1, 5, 10))}"
+    elif kind == "num":
+        try:
+            n = float(raw.replace(" ", "").replace(" ", "")
+                        .replace(",", "."))
+        except ValueError:
+            return None
+        f = rng.choice((n * 2, n / 2, n + 1, n - 1, n * 1.1, n + 10))
+        if f <= 0 or abs(f - n) < 1e-9:
+            return None
+        repl = _fmt_like(raw, f)
+    else:  # ent
+        etype = _entity_type(raw, s, start)
+        ds = _entity_distractors(raw, ents_pool, rng, want_type=etype)
+        if not ds:
+            return None
+        repl = ds[0]
+    if _norm(repl) == _norm(raw):
+        return None
+    return s[:start] + repl + s[end:]
+
+
 def _is_year_str(raw: str) -> bool:
     val = raw.replace("\u00a0", "").replace(" ", "")
     return val.isdigit() and 1500 <= int(val) <= 2099
@@ -509,6 +677,7 @@ def offline_candidates(
 
     out: list[Question] = []
     used_stems: set[str] = set()   # сущности-ответы (по основе, без падежа)
+    facts_by_sent: list[tuple[int, str, float, list]] = []
     for si, s in enumerate(sentences):
         sent_start = len(s) - len(s.lstrip("«\"'( "))
         facts: list[tuple[int, int, str, object]] = []  # (start,end,kind,payload)
@@ -534,6 +703,7 @@ def offline_candidates(
 
         used_spans: list[tuple[int, int]] = []
         made = 0
+        made_facts: list[tuple[int, int, str, object]] = []
 
         def free(span: tuple[int, int]) -> bool:
             return all(span[1] <= u[0] or span[0] >= u[1]
@@ -625,6 +795,43 @@ def offline_candidates(
                     used_stems.add(stem)
             used_spans.append((start, end))
             made += 1
+            made_facts.append((start, end, kind, m))
+        if made_facts:
+            facts_by_sent.append((si, s, rank, made_facts))
+
+    # --- второй проход: «верно/неверно» (половина утверждений искажена)
+    # и ввод ответа текстом по тем же фактам ---
+    for si, s, rank, facts in facts_by_sent:
+        stmt = s.rstrip(".!").strip()
+        # Тире — признак определения или диапазона («X — это …»,
+        # «I — II века»): как утверждение «верно/неверно» мутно.
+        if not (30 <= len(stmt) <= 260) or "—" in stmt or "–" in stmt:
+            continue
+        start, end, kind, m = facts[0]
+        raw = (m.group(0) if kind == "date" else m.group(1)).strip()
+        # Искажение для ложных утверждений чередуется с истинными.
+        distort = rng.random() < 0.5
+        statement = _tf_statement(s, start, end, kind, m, ents_pool,
+                                  rng) if distort else stmt
+        if statement is None:
+            statement = stmt
+            distort = False
+        statement = statement.rstrip(".!").strip()
+        if len(statement) <= 280:
+            out.append(Question(
+                question=f"Верно ли утверждение из статьи: «{statement}»",
+                answer="Неверно" if distort else "Верно",
+                distractors=["Верно" if distort else "Неверно"],
+                explanation=s, qtype="верно/неверно",
+                difficulty=2 if distort else 1, span_key=s[:60],
+                rank=rank * 0.6))
+        if kind in {"ent", "year", "num", "date"} and \
+                len(raw.split()) <= 5 and _norm(raw) != title_norm:
+            out.append(Question(
+                question=_cloze_text(s, start, end), answer=raw,
+                distractors=[], explanation=s, qtype="текст",
+                difficulty={"year": 2, "date": 2, "num": 2}.get(kind, 3),
+                span_key=s[:60], rank=rank * 0.8))
     return out
 
 
@@ -664,6 +871,13 @@ def select_questions(
         picked.append(q)
         if len(picked) >= count:
             break
+    # Первым идёт вопрос с выбором ответа — вступительный формат
+    # привычен и не ломает представление викторины.
+    if picked and picked[0].format != "choice":
+        for i, q in enumerate(picked):
+            if q.format == "choice":
+                picked.insert(0, picked.pop(i))
+                break
     return picked
 
 
@@ -683,6 +897,10 @@ def generate_offline(
 
 def options_for(question: Question, seed: int) -> list[str]:
     """Перемешанные варианты ответа (детерминированно по seed)."""
+    if question.format == "bool":
+        return list(BOOL_ANSWERS)
+    if question.format == "text":
+        return []
     opts = [question.answer] + list(question.distractors)
     random.Random(seed).shuffle(opts)
     return opts
