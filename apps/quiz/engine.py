@@ -218,7 +218,12 @@ class QuizEngine:
     async def _gen_llm(self, title: str, text: str, count: int,
                        target: float,
                        weights: dict[str, float]) -> list[Q.Question] | None:
-        """LLM-генерация с повторной попыткой при битом JSON."""
+        """LLM-генерация с повторной попыткой при битом JSON.
+
+        Работает и в офлайн-режиме: офлайн-движок core/llm.py отвечает
+        на этот промпт валидным JSON той же схемы (генерация
+        core/quizgen), так что конвейер идентичен с ключом и без.
+        """
         label = "лёгких" if target < 1.7 else \
                 "сложных" if target > 2.3 else "средних по сложности"
         hint = ", ".join(sorted(weights, key=weights.get,
@@ -232,8 +237,6 @@ class QuizEngine:
                                  "JSON-массив, без текста и markdown."})
                 resp = await self.llm.chat(
                     msgs, temperature=0.4, max_tokens=LLM_MAX_TOKENS)
-                if resp.offline:
-                    return None
                 qs = Q.parse_llm_questions(resp.content)
                 if len(qs) >= max(3, count - 2):
                     return qs
@@ -249,18 +252,17 @@ class QuizEngine:
         count, target = self._quiz_size()
         weights = self._type_weights()
         art = await self._article(topic)
-        generator = "offline"
         qs: list[Q.Question] = []
-        if not self.llm.offline:
-            llm_qs = await self._gen_llm(art.title, art.text, count,
-                                         target, weights)
-            if llm_qs:
-                qs = Q.select_questions(llm_qs, count, target, weights)
-                generator = "llm"
+        llm_qs = await self._gen_llm(art.title, art.text, count,
+                                     target, weights)
+        if llm_qs:
+            qs = Q.select_questions(llm_qs, count, target, weights)
+            generator = "offline" if self.llm.offline else "llm"
         if not qs:
             qs = Q.generate_offline(art.title, art.text, count, target,
                                     weights)
-            generator = "offline" if self.llm.offline else "offline-fallback"
+            generator = "offline" if self.llm.offline \
+                else "offline-fallback"
         if not qs:
             raise ValueError(f"Не удалось сгенерировать вопросы по «{topic}»")
         level = self.adaptation.get("difficulty_level")

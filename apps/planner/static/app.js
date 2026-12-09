@@ -136,11 +136,13 @@ function weekBounds() {
 
 async function loadCalendar() {
   const [t0, t1] = weekBounds();
-  const [{ events }, upc, stats] = await Promise.all([
+  const [evData, upc, stats] = await Promise.all([
     api(`/api/events?t0=${t0}&t1=${t1}`),
     api("/api/events/upcoming?hours=72"),
     api("/api/calendar/stats?days=7"),
   ]);
+  const events = evData.events;
+  $("#demo-calendar").classList.toggle("hidden", !evData.demo);
   const grid = $("#cal-grid");
   grid.innerHTML = "";
   const todayStr = new Date().toDateString();
@@ -207,7 +209,7 @@ $("#quick-add").addEventListener("click", async () => {
     const r = await post("/api/events/quick", { text });
     const e = r.event;
     $("#quick-status").textContent =
-      `Добавлено (${r.parsed_by === "llm" ? "LLM" : "regex"}): «${e.title}» — ${fmtDT(e.start_ts)}` +
+      `Добавлено (${{ llm: "LLM", offline: "офлайн", regex: "regex" }[r.parsed_by] || r.parsed_by}): «${e.title}» — ${fmtDT(e.start_ts)}` +
       (e.repeat_weekdays?.length ? `, повтор: ${e.repeat_weekdays.map((d) => DOWS[d]).join(", ")}` : "");
     $("#quick-text").value = "";
     loadCalendar();
@@ -219,6 +221,7 @@ $("#quick-add").addEventListener("click", async () => {
 /* ---------- привычки ---------- */
 async function loadHabits() {
   const data = await api("/api/habits");
+  $("#demo-habits").classList.toggle("hidden", !data.demo);
   $("#habit-hints").innerHTML = data.hints.length
     ? `<div class="notice">Сегодня обычно выполняете: ${data.hints.map((h) => `«${h.name}» (${Math.round(h.p * 100)}%)`).join(", ")} — стоит отметить.</div>`
     : "";
@@ -263,6 +266,14 @@ $("#habit-add").addEventListener("click", async () => {
   $("#habit-name").value = "";
   loadHabits();
 });
+
+async function resetDemo() {
+  await post("/api/demo/reset");
+  loadHabits();
+  loadCalendar();
+}
+$("#demo-reset-cal")?.addEventListener("click", resetDemo);
+$("#demo-reset-hab")?.addEventListener("click", resetDemo);
 
 /* ---------- адаптация ---------- */
 async function loadAdaptation() {
@@ -318,3 +329,8 @@ loadHealth();
 loadNews();
 loadSidebar();
 setInterval(loadSidebar, 60000);
+// глубокая ссылка: ?tab=news|calendar|habits|adaptation
+{
+  const tab = new URLSearchParams(location.search).get("tab");
+  if (tab) document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
+}

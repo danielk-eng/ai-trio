@@ -85,6 +85,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             "emotion": engine.emotion.to_dict(),
             "activity": engine.current_activity(),
             "llm_offline": engine.llm.offline,
+            "demo": engine.demo_content,
             "relationship": engine.adaptation.get("relationship_level"),
             "pending_count": len([
                 m for m in engine.history() if m["pending"]]),

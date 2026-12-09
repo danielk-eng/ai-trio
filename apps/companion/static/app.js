@@ -88,6 +88,7 @@ function renderState(s) {
   const badge = $("#llm-badge");
   badge.textContent = s.llm_offline ? "LLM: офлайн" : "LLM: облако";
   badge.className = "badge " + (s.llm_offline ? "offline" : "online");
+  $("#demo-badge").classList.toggle("hidden", !s.demo);
   state.traitLabels = s.trait_labels || {};
 }
 
@@ -284,4 +285,7 @@ $("#reset-all").addEventListener("click", async () => {
   await refreshState();
   await loadHistory();
   setInterval(refreshState, 15000); // персонаж живёт сам — подтягиваем статус
+  // глубокая ссылка: ?tab=memory|persona|adaptation|chat
+  const tab = new URLSearchParams(location.search).get("tab");
+  if (tab) document.querySelector(`.tab[data-tab="${tab}"]`)?.click();
 })();

@@ -108,7 +108,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/events")
     def events(t0: float, t1: float) -> dict:
-        return {"events": engine.events_between(t0, t1)}
+        return {"events": engine.events_between(t0, t1),
+                "demo": engine.demo_content}
 
     @app.get("/api/events/upcoming")
     def upcoming(hours: float = 48) -> dict:
@@ -154,8 +155,13 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/habits")
     def habits() -> dict:
         return {"habits": engine.habits.list(),
+                "demo": engine.demo_content,
                 "hints": engine.habits.hints(
                     engine.adaptation.get("habit_remind_threshold"))}
+
+    @app.post("/api/demo/reset")
+    def demo_reset() -> dict:
+        return engine.clear_demo()
 
     @app.post("/api/habits")
     def habit_create(req: HabitIn) -> dict:

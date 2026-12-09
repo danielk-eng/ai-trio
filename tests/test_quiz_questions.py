@@ -1,10 +1,15 @@
 """Тесты генерации вопросов: офлайн-шаблоны и парсинг LLM-ответов."""
 
+import json
 import random
+from pathlib import Path
 
 import pytest
 
 from apps.quiz import questions as Q
+
+FIXTURES = Path(__file__).resolve().parent.parent \
+    / "apps" / "quiz" / "fixtures"
 
 TEXT = (
     "Байкал — глубочайшее озеро мира с максимальной глубиной 1642 метра. "
@@ -131,3 +136,99 @@ def test_parse_normalizes_type_and_difficulty():
         '"difficulty": 9}]')
     assert qs[0].qtype == "факт"
     assert qs[0].difficulty == 3
+
+
+# ----------------------------------------------------------------------
+# Качество на реальных статьях Wikipedia (фикстуры — скачанные выдержки)
+# ----------------------------------------------------------------------
+
+def _demo_articles() -> dict:
+    return json.loads((FIXTURES / "demo_articles.json")
+                      .read_text(encoding="utf-8"))
+
+
+def test_real_article_questions_are_clean():
+    """Вопросы по реальному тексту читаются: без мусора и обрывов."""
+    articles = _demo_articles()
+    art = articles["Байкал"]
+    qs = Q.generate_offline(art["title"], art["text"], 6, 2.0,
+                            rng=random.Random(9))
+    assert len(qs) >= 4
+    for q in qs:
+        assert "===" not in q.question          # разметка разделов
+        assert not q.question.count("(") != q.question.count(")") \
+            or "___" not in q.question.split("(")[0]
+        assert len(q.question) <= 260
+        assert "(" not in q.answer and ")" not in q.answer
+        assert len(q.answer.split()) <= 5
+        assert q.answer[0:1] != " " and q.answer.strip(" ,.;:")
+        # дистракторы того же «класса», что ответ
+        if q.qtype == "дата":
+            assert all(any(ch.isdigit() for ch in d)
+                       for d in q.distractors)
+
+
+def test_real_article_year_distractors_plausible():
+    """Дистракторы для года — близкие или текстовые годы."""
+    articles = _demo_articles()
+    art = articles["Луна"]
+    qs = [q for q in Q.offline_candidates(art["title"], art["text"],
+                                          random.Random(2))
+          if q.qtype == "дата" and q.answer.isdigit()
+          and len(q.answer) == 4]
+    assert qs
+    q = qs[0]
+    year = int(q.answer)
+    for d in q.distractors:
+        if len(d) == 4 and d.isdigit():
+            assert abs(int(d) - year) <= 200
+
+
+def test_definition_sentence_becomes_direct_question():
+    """«X — это …» → прямой вопрос, а не cloze."""
+    text = (
+        "Фотосинтез — это процесс преобразования света в энергию. "
+        "Митоз — это деление клетки с сохранением числа хромосом. "
+        "Осмос — это движение молекул растворителя через мембрану. "
+        "Диффузия — это взаимное проникновение веществ друг в друга. "
+        "В 1996 году лаборатория подтвердила все четыре эффекта. "
+        "Исследование велось под руководством Анны Смирновой."
+    )
+    cands = Q.offline_candidates("Биология", text, random.Random(1))
+    direct = [q for q in cands
+              if q.question.startswith(("Что ", "Кто ", "Как "))]
+    assert direct, "ожидались прямые вопросы по определениям"
+    assert all(q.answer in text for q in direct)
+
+
+def test_no_junk_definitions_from_fragments():
+    """«На рубеже I — II…», «Самый крупный из них — Ольхон» — не определения."""
+    text = (
+        "На рубеже I — II тысячелетий к берегам подошли племена. "
+        "Самый крупный из них — Ольхон, остров в центре озера. "
+        "До XII — XIII веков здесь жили другие народы. "
+        "Озеро — это замкнутый водоём естественного происхождения. "
+        "Река — это поток воды в природном русле. "
+        "Остров — это участок суши, окружённый водой. "
+        "Мыс — это выступ суши, вдающийся в водоём."
+    )
+    cands = Q.offline_candidates("Байкал", text, random.Random(1))
+    for q in cands:
+        assert "рубеже" not in q.question
+        assert "До XII" not in q.question
+        # «Самый крупный из них» не становится термином вопроса «Что такое» —
+        # допустимо лишь как контекст cloze
+        assert "«Самый крупный" not in q.question.split("—")[0] \
+            or "___" in q.question
+
+
+def test_headers_and_sections_dropped():
+    """Заголовки разделов не склеиваются с предложениями."""
+    text = ("Детство\nЛев Николаевич Толстой родился 28 августа "
+            "1828 года в Ясной Поляне.\n== Биография ==\n"
+            "В 1851 году он уехал на Кавказ.")
+    from core.quizgen import split_sentences
+    sents = split_sentences(text)
+    assert all("Детство" not in s for s in sents)
+    assert all("==" not in s for s in sents)
+    assert any("родился" in s for s in sents)
