@@ -1,4 +1,4 @@
-"""FastAPI-приложение «Личный календарь и новости»."""
+"""FastAPI-приложение «Командная консоль дня» (календарь, новости, привычки)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -19,6 +19,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 class FeedbackRequest(BaseModel):
     action: str = Field(pattern="^(like|dislike|read|hide)$")
+    ids: list[int] | None = None      # остальные статьи дубль-группы
 
 
 class EventIn(BaseModel):
@@ -43,11 +44,31 @@ class TextIn(BaseModel):
 
 class HabitIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    schedule: dict | None = None      # {"type": daily|weekdays|per_week, ...}
+
+
+class HabitPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    schedule: dict | None = None
 
 
 class MarkIn(BaseModel):
     day: str | None = None
     done: bool = True
+
+
+class FeedIn(BaseModel):
+    url: str = Field(min_length=8, max_length=500)
+    name: str | None = Field(default=None, max_length=80)
+
+
+class KeywordIn(BaseModel):
+    word: str = Field(min_length=1, max_length=60)
+    kind: str = Field(pattern="^(mute|fav)$")
+
+
+class OpmlIn(BaseModel):
+    opml: str = Field(min_length=10, max_length=2_000_000)
 
 
 def create_app(data_dir: str | Path | None = None) -> FastAPI:
@@ -58,7 +79,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         feed_interval_min=float(
             os.environ.get("PLANNER_FEED_INTERVAL_MIN", "15")))
 
-    app = FastAPI(title="Личный календарь и новости")
+    app = FastAPI(title="Командная консоль дня")
     app.state.engine = engine
 
     @app.get("/")
@@ -76,15 +97,15 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
                     "model": "offline-stub" if llm.offline
                              else llm.settings.model,
                     "base_url": llm.settings.base_url},
-            "feeds": {"sources": [s["name"] for s in engine.sources],
+            "feeds": {"sources": [s["name"] for s in engine.feed_sources()],
                       "interval_min": engine.feed_interval / 60},
         }
 
     # ---------------- Новости ----------------
 
     @app.get("/api/news")
-    async def news() -> dict:
-        return await engine.ranked_news()
+    async def news(q: str | None = None, saved: bool = False) -> dict:
+        return await engine.ranked_news(q=q, saved=saved)
 
     @app.post("/api/news/refresh")
     async def news_refresh() -> dict:
@@ -93,7 +114,14 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.post("/api/news/{article_id}/feedback")
     def news_feedback(article_id: int, req: FeedbackRequest) -> dict:
         try:
-            return engine.feedback(article_id, req.action)
+            return engine.feedback(article_id, req.action, req.ids)
+        except KeyError:
+            raise HTTPException(404, "Новость не найдена")
+
+    @app.post("/api/news/{article_id}/save")
+    def news_save(article_id: int) -> dict:
+        try:
+            return engine.toggle_saved(article_id)
         except KeyError:
             raise HTTPException(404, "Новость не найдена")
 
@@ -103,6 +131,54 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             return await engine.summarize(article_id)
         except KeyError:
             raise HTTPException(404, "Новость не найдена")
+
+    # ---------------- Источники (RSS) ----------------
+
+    @app.get("/api/feeds")
+    def feeds_list() -> dict:
+        return {"feeds": engine.feed_sources(active_only=False)}
+
+    @app.post("/api/feeds")
+    async def feeds_add(req: FeedIn) -> dict:
+        try:
+            return await engine.add_feed_source(req.url, req.name)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.delete("/api/feeds/{feed_id}")
+    def feeds_delete(feed_id: int) -> dict:
+        return engine.remove_feed_source(feed_id)
+
+    @app.get("/api/feeds/opml")
+    def feeds_opml() -> Response:
+        return Response(
+            engine.export_opml(), media_type="text/x-opml",
+            headers={"Content-Disposition":
+                     'attachment; filename="planner-feeds.opml"'})
+
+    @app.post("/api/feeds/opml")
+    def feeds_opml_import(req: OpmlIn) -> dict:
+        try:
+            return engine.import_opml(req.opml)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    # ---------------- Слова: мьют / любимые ----------------
+
+    @app.get("/api/keywords")
+    def keywords_list(kind: str | None = None) -> dict:
+        return {"keywords": engine.list_keywords(kind)}
+
+    @app.post("/api/keywords")
+    def keywords_add(req: KeywordIn) -> dict:
+        try:
+            return engine.add_keyword(req.word, req.kind)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.delete("/api/keywords/{keyword_id}")
+    def keywords_delete(keyword_id: int) -> dict:
+        return engine.delete_keyword(keyword_id)
 
     # ---------------- Календарь ----------------
 
@@ -118,6 +194,13 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/calendar/stats")
     def cal_stats(days: int = 7) -> dict:
         return {"days": engine.busy_stats(days)}
+
+    @app.get("/api/calendar/freeslots")
+    def cal_freeslots(day: str | None = None) -> dict:
+        try:
+            return engine.free_slots(day)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
 
     @app.post("/api/events")
     def event_create(req: EventIn) -> dict:
@@ -156,6 +239,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     def habits() -> dict:
         return {"habits": engine.habits.list(),
                 "demo": engine.demo_content,
+                "xp": engine.xp_status(),
                 "hints": engine.habits.hints(
                     engine.adaptation.get("habit_remind_threshold"))}
 
@@ -165,7 +249,19 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/habits")
     def habit_create(req: HabitIn) -> dict:
-        return {"ok": True, "id": engine.habits.create(req.name)}
+        try:
+            return {"ok": True,
+                    "id": engine.habits.create(req.name, req.schedule)}
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.put("/api/habits/{habit_id}")
+    def habit_update(habit_id: int, req: HabitPatch) -> dict:
+        try:
+            engine.habits.update(habit_id, req.name, req.schedule)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        return {"ok": True}
 
     @app.delete("/api/habits/{habit_id}")
     def habit_delete(habit_id: int) -> dict:

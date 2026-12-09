@@ -134,6 +134,78 @@ def parse_feed(data: bytes | str, source: str = "") -> list[Article]:
     return _rss_items(root, source)
 
 
+def feed_title(data: bytes | str) -> str:
+    """Заголовок самой ленты (<channel><title> / <feed><title>)."""
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        return ""
+    if root.tag == f"{_ATOM}feed":
+        return strip_html(_text(root.find(f"{_ATOM}title")))
+    return strip_html(_text(root.find("./channel/title")))
+
+
+def normalize_title(title: str) -> str:
+    """Нормализованный заголовок для дедупликации: нижний регистр,
+    без пунктуации/мусора и типичных суффиксов источника после | / — //."""
+    t = html.unescape(title or "").lower()
+    t = re.split(r"\s[|/»—–-]\s|::", t)[0]  # хвосты «| Lenta.ru» и т.п.
+    t = re.sub(r"[^0-9a-zа-яё]+", " ", t)
+    return _WS_RE.sub(" ", t).strip()
+
+
+def title_signature(title: str) -> frozenset[str]:
+    """Множество значимых слов заголовка — сигнатура для fuzzy-дедупа."""
+    from core.text import content_words
+    return frozenset(content_words(title))
+
+
+def titles_similar(a: str, b: str) -> bool:
+    """Похожи ли заголовки: Jaccard по значимым словам ≥ 0.6
+    (дубликаты из разных источников обычно различаются 1-2 словами)."""
+    wa, wb = title_signature(a), title_signature(b)
+    if not wa or not wb:
+        return normalize_title(a) == normalize_title(b)
+    return len(wa & wb) / len(wa | wb) >= 0.6
+
+
+# ----------------------------------------------------------------------
+# OPML (стандартный outline-XML для переноса подписок между ридерами)
+# ----------------------------------------------------------------------
+
+def export_opml(sources: list[dict[str, str]],
+                title: str = "planner feeds") -> str:
+    """Список источников {name, url} → OPML-документ."""
+    opml = ET.Element("opml", {"version": "2.0"})
+    head = ET.SubElement(opml, "head")
+    ET.SubElement(head, "title").text = title
+    body = ET.SubElement(opml, "body")
+    for s in sources:
+        ET.SubElement(body, "outline", {
+            "text": s["name"], "title": s["name"],
+            "type": "rss", "xmlUrl": s["url"]})
+    return ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            + ET.tostring(opml, encoding="unicode"))
+
+
+def parse_opml(data: bytes | str) -> list[dict[str, str]]:
+    """OPML → [{name, url}]: берёт outline-узлы с xmlUrl (в т.ч. вложенные
+    в папки)."""
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    root = ET.fromstring(data)
+    out = []
+    for o in root.iter("outline"):
+        url = o.get("xmlUrl") or o.get("xmlurl") or o.get("url")
+        if not url:
+            continue
+        name = (o.get("text") or o.get("title") or "").strip()
+        out.append({"name": name or url, "url": url.strip()})
+    return out
+
+
 def load_demo_articles() -> list[Article]:
     """Демо-набор новостей из фикстуры (офлайн-фолбэк)."""
     try:
@@ -166,3 +238,19 @@ async def fetch_sources(
         if err:
             errors[s["name"]] = err
     return articles, errors
+
+
+async def fetch_feed(url: str, timeout: float = 10.0
+                     ) -> tuple[str, list[Article], str | None]:
+    """Пробный fetch одной ленты для валидации при добавлении.
+    Возвращает (название ленты, статьи, ошибка|None)."""
+    try:
+        async with httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout), follow_redirects=True,
+                headers={"User-Agent": "ai-trio-planner/1.0"}) as http:
+            resp = await http.get(url)
+            resp.raise_for_status()
+        title = feed_title(resp.content) or url
+        return title, parse_feed(resp.content, source=title), None
+    except Exception as e:  # сеть, статус, битый XML — всё в ошибку
+        return "", [], str(e)[:200]
