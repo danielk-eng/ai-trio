@@ -3,136 +3,219 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Личный календарь и новости</title>
+<title>Командная консоль дня</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="layout">
-  <aside class="sidebar">
-    <div class="logo">Личный дашборд</div>
-    <div class="logo-sub">новости · календарь · привычки</div>
-    <nav class="tabs">
-      <button class="tab active" data-tab="news">Новости</button>
-      <button class="tab" data-tab="calendar">Календарь</button>
-      <button class="tab" data-tab="habits">Привычки</button>
-      <button class="tab" data-tab="adaptation">Адаптация</button>
-    </nav>
-    <div class="sidebar-widget" id="sidebar-hints">
-      <h4>Сейчас</h4>
-      <div id="sb-upcoming" class="widget-line dim">загрузка…</div>
-      <div id="sb-habits" class="widget-line dim"></div>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">◉</div>
+    <div>
+      <div class="brand-name">Командная консоль дня</div>
+      <div class="brand-sub">новости · время · привычки</div>
     </div>
-    <div class="sidebar-footer">
-      <span id="llm-badge" class="badge">…</span>
-      <button id="theme-toggle" class="icon-btn" title="Сменить тему">◐</button>
-    </div>
-  </aside>
+  </div>
+  <nav class="tabs">
+    <button class="tab active" data-tab="console">Консоль</button>
+    <button class="tab" data-tab="digest">Дайджест</button>
+    <button class="tab" data-tab="adaptation">Адаптация</button>
+    <button class="tab" data-tab="settings">Настройки</button>
+  </nav>
+  <div class="top-right">
+    <span class="clock mono" id="clock">--:--:--</span>
+    <span id="llm-badge" class="badge">…</span>
+    <button id="theme-toggle" class="icon-btn" title="Сменить тему">◐</button>
+  </div>
+</header>
 
-  <main>
-    <!-- Новости -->
-    <section id="tab-news" class="tab-page active">
-      <div class="page-head">
-        <h2>Новости</h2>
-        <button class="btn" id="refresh-news">Обновить ленты</button>
-      </div>
-      <p class="hint">Порядок выбирает бандит LinUCB по вашим лайкам,
-      дизлайкам и «прочитано». Под каждой новостью — почему она высоко.</p>
-      <div id="demo-notice" class="notice hidden">
-        RSS-источники недоступны — показан демо-набор новостей из фикстур.
-      </div>
-      <div id="news-errors"></div>
-      <div id="news-list"></div>
-    </section>
+<main>
+  <!-- ============ Консоль: три приборные панели ============ -->
+  <section id="tab-console" class="tab-page active">
+    <div class="console-grid">
 
-    <!-- Календарь -->
-    <section id="tab-calendar" class="tab-page">
-      <div class="page-head"><h2>Календарь</h2></div>
-      <div class="cal-quick">
-        <input type="text" id="quick-text"
-               placeholder='«завтра в 15:00 встреча с Петей» или «каждый понедельник в 9 зарядка»'>
-        <button class="btn primary" id="quick-add">Добавить фразой</button>
+      <!-- Новости (голубой) -->
+      <div class="col col-news">
+        <div class="col-head"><h2>Новости</h2><span class="col-tag mono">FEED·LINUCB</span></div>
+        <div class="col-tools">
+          <input type="text" id="news-q" placeholder="поиск по кэшу…">
+          <button class="btn small" id="news-saved" title="Прочитать позже">★</button>
+          <button class="btn small" id="refresh-news" title="Обновить ленты">↻</button>
+        </div>
+        <div class="spark-wrap">
+          <svg id="news-spark" class="spark" preserveAspectRatio="none"></svg>
+          <div class="spark-label">score топ-статей ленты</div>
+        </div>
+        <div id="demo-notice" class="notice hidden">
+          RSS-источники недоступны — показан демо-набор новостей.
+        </div>
+        <div id="news-errors"></div>
+        <div id="news-list" class="col-body"></div>
       </div>
-      <p class="hint" id="quick-status"></p>
-      <div id="demo-calendar" class="notice hidden">
-        В календаре показаны демо-события.
-        <button class="btn" id="demo-reset-cal">Убрать демо-контент</button>
-      </div>
-      <div class="cal-grid" id="cal-grid"></div>
-      <div class="cal-columns">
-        <div class="panel">
-          <h3>Новое событие</h3>
+
+      <!-- День / календарь (янтарь) -->
+      <div class="col col-cal">
+        <div class="col-head"><h2>День</h2><span class="col-tag mono">TIMELINE</span></div>
+        <div class="day-status mono" id="free-now"></div>
+        <div class="timeline" id="timeline">
+          <div id="tl-hours"></div>
+          <div id="tl-gaps"></div>
+          <div id="tl-events"></div>
+          <div class="now-line hidden" id="now-line"><span id="now-label"></span></div>
+        </div>
+        <div class="tl-axis mono" id="tl-axis"></div>
+        <div class="spark-wrap">
+          <svg id="cal-spark" class="spark" preserveAspectRatio="none"></svg>
+          <div class="spark-label" id="cal-spark-label">занято часов — 7 дней</div>
+        </div>
+        <div class="cal-quick">
+          <input type="text" id="quick-text"
+                 placeholder='«завтра в 15:00 встреча с Петей» / «каждый пн в 9 зарядка»'>
+          <button class="btn small primary" id="quick-add">＋</button>
+        </div>
+        <p class="hint" id="quick-status"></p>
+        <details class="ev-details">
+          <summary>Событие вручную</summary>
           <div class="form-row">
             <input type="text" id="ev-title" placeholder="Название" style="flex:1">
           </div>
           <div class="form-row">
             <input type="date" id="ev-date">
             <input type="time" id="ev-time" value="10:00">
-            <label style="font-size:13px;color:var(--text-dim)">длит.
+            <label style="font-size:12px">длит.
               <input type="number" id="ev-dur" value="60" min="15" step="15"
-                     style="width:64px"> мин</label>
+                     style="width:60px"> мин</label>
           </div>
           <div class="form-row">
-            <span style="font-size:13px;color:var(--text-dim)">Повтор:</span>
+            <span style="font-size:12px">Повтор:</span>
             <span class="dow-checks" id="ev-dows"></span>
           </div>
           <div class="form-row">
-            <button class="btn primary" id="ev-create">Создать</button>
+            <button class="btn small primary" id="ev-create">Создать</button>
           </div>
-          <h3 style="margin-top:16px">Ближайшие</h3>
-          <div id="upcoming-list"></div>
-        </div>
-        <div class="panel">
-          <h3>Занятость на неделе</h3>
-          <div class="stat-bars" id="stat-bars"></div>
-          <div id="stat-text" class="hint" style="margin-top:10px"></div>
-        </div>
+        </details>
+        <div class="subhead">Ближайшие</div>
+        <div id="upcoming-list"></div>
       </div>
-    </section>
 
-    <!-- Привычки -->
-    <section id="tab-habits" class="tab-page">
-      <div class="page-head"><h2>Привычки</h2></div>
-      <p class="hint">Отмечайте выполнение — трекер учится по истории и
-      считает вероятность выполнения по дню недели.</p>
-      <div class="form-row">
-        <input type="text" id="habit-name" placeholder="Новая привычка">
-        <button class="btn primary" id="habit-add">Добавить</button>
+      <!-- Привычки (зелёный) -->
+      <div class="col col-hab">
+        <div class="col-head"><h2>Привычки</h2><span class="col-tag mono">XP·STREAK</span></div>
+        <div class="xp-panel" id="xp-panel">
+          <div class="xp-badge mono" id="xp-level">LVL 1</div>
+          <div class="xp-track"><div class="xp-fill" id="xp-fill" style="width:0%"></div></div>
+          <div class="xp-text mono" id="xp-text">0 XP</div>
+        </div>
+        <div id="habit-hints"></div>
+        <div class="habit-add">
+          <input type="text" id="habit-name" placeholder="Новая привычка">
+          <select id="habit-sched">
+            <option value="daily">каждый день</option>
+            <option value="weekdays">по дням недели</option>
+            <option value="per_week">N раз в неделю</option>
+          </select>
+          <input type="number" id="habit-times" min="1" max="7" value="3"
+                 class="hidden" title="раз в неделю" style="width:64px">
+          <span class="dow-checks hidden" id="habit-dows"></span>
+          <button class="btn small primary" id="habit-add">＋</button>
+        </div>
+        <div id="demo-habits" class="notice hidden">
+          Демо-привычки с историей за неделю.
+          <button class="btn small" id="demo-reset-hab">Убрать демо</button>
+        </div>
+        <div id="habit-list" class="col-body"></div>
       </div>
-      <div id="demo-habits" class="notice hidden">
-        Список начинается с демо-привычек и их истории за неделю.
-        <button class="btn" id="demo-reset-hab">Убрать демо-контент</button>
-      </div>
-      <div id="habit-hints"></div>
-      <div id="habit-list"></div>
-    </section>
+    </div>
+  </section>
 
-    <!-- Адаптация -->
-    <section id="tab-adaptation" class="tab-page">
-      <div class="page-head">
-        <h2>Адаптация</h2>
-        <button class="btn danger" id="ad-reset">Сбросить веса</button>
+  <!-- ============ Дайджест ============ -->
+  <section id="tab-digest" class="tab-page">
+    <div class="page-head"><h2>Дайджест дня</h2>
+      <span class="hint" id="digest-date"></span></div>
+    <div class="digest-grid" id="digest-grid"></div>
+  </section>
+
+  <!-- ============ Адаптация ============ -->
+  <section id="tab-adaptation" class="tab-page">
+    <div class="page-head">
+      <h2>Адаптация</h2>
+      <button class="btn danger" id="ad-reset">Сбросить веса</button>
+    </div>
+    <p class="hint">Что система выучила на ваших действиях: веса бандита
+    новостей, вероятности привычек, XP и журнал сигналов.</p>
+    <div class="ad-grid">
+      <div class="panel c-cyan">
+        <h3>Веса бандита (LinUCB, θ)</h3>
+        <table class="w" id="bandit-table"></table>
       </div>
-      <p class="hint">Что система выучила на ваших действиях: веса бандита
-      новостей, вероятности привычек и журнал сигналов.</p>
-      <div class="ad-grid">
-        <div class="panel">
-          <h3>Веса бандита (LinUCB, θ)</h3>
-          <table class="w" id="bandit-table"></table>
-        </div>
-        <div class="panel">
-          <h3>Параметры и привычки</h3>
-          <table class="w" id="params-table"></table>
-          <h3 style="margin-top:14px">Вероятности привычек</h3>
-          <div id="habit-probs" class="hint"></div>
-        </div>
-        <div class="panel full">
-          <h3>Журнал сигналов</h3>
-          <div class="journal" id="journal"></div>
-        </div>
+      <div class="panel c-green">
+        <h3>Параметры и привычки</h3>
+        <table class="w" id="params-table"></table>
+        <h3 style="margin-top:14px">Вероятности привычек</h3>
+        <div id="habit-probs" class="hint"></div>
       </div>
-    </section>
-  </main>
-</div>
+      <div class="panel c-violet full">
+        <h3>Журнал сигналов</h3>
+        <div class="journal" id="journal"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Настройки ============ -->
+  <section id="tab-settings" class="tab-page">
+    <div class="page-head"><h2>Настройки</h2></div>
+    <div class="set-grid">
+      <div class="panel c-cyan">
+        <h3>RSS-источники</h3>
+        <div class="form-row" style="display:flex;gap:6px;flex-wrap:wrap">
+          <input type="text" id="feed-url" placeholder="https://…/rss"
+                 style="flex:1;min-width:180px">
+          <input type="text" id="feed-name" placeholder="название (необяз.)"
+                 style="width:140px">
+          <button class="btn small primary" id="feed-add">Добавить</button>
+        </div>
+        <p class="hint" id="feed-status"></p>
+        <div id="feed-list"></div>
+        <div class="subhead">OPML</div>
+        <div class="form-row" style="display:flex;gap:6px;flex-wrap:wrap">
+          <a class="btn small" href="/api/feeds/opml" download>Экспорт .opml</a>
+          <input type="file" id="opml-file" accept=".opml,.xml" class="hidden">
+          <button class="btn small" id="opml-pick">Импорт из файла…</button>
+          <button class="btn small" id="opml-import" disabled>Загрузить</button>
+        </div>
+        <p class="hint" id="opml-status"></p>
+      </div>
+      <div class="panel c-amber">
+        <h3>Слова-фильтры</h3>
+        <p class="hint">Мьют-слова прячут новости из ленты (статьи не
+        удаляются). Любимые слова — положительный сигнал бандиту
+        (см. журнал адаптации).</p>
+        <div class="form-row" style="display:flex;gap:6px">
+          <input type="text" id="kw-mute-in" placeholder="мьют-слово" style="flex:1">
+          <button class="btn small" id="kw-mute-add">＋мьют</button>
+        </div>
+        <div class="kw-chips" id="kw-mute-list"></div>
+        <div class="form-row" style="display:flex;gap:6px;margin-top:12px">
+          <input type="text" id="kw-fav-in" placeholder="любимое слово" style="flex:1">
+          <button class="btn small" id="kw-fav-add">＋любимое</button>
+        </div>
+        <div class="kw-chips" id="kw-fav-list"></div>
+      </div>
+      <div class="panel">
+        <h3>Данные</h3>
+        <p class="hint">Демо-контент первого запуска (привычки, события)
+        удаляется без возврата, пользовательские данные остаются.</p>
+        <button class="btn small danger" id="demo-reset">Убрать демо-контент</button>
+      </div>
+      <div class="panel c-violet">
+        <h3>О системе</h3>
+        <div class="kv"><span>Лента ранжируется</span><b>LinUCB α=0.4</b></div>
+        <div class="kv"><span>Сила привычки</span><b>Loop-style EMA</b></div>
+        <div class="kv"><span>XP за отметку</span><b>10 + 2·(серия−1)</b></div>
+        <div class="kv"><span>Дубли новостей</span><b>норм.заголовок + Jaccard 0.6</b></div>
+      </div>
+    </div>
+  </section>
+</main>
 <script src="/static/app.js"></script>
 </body>
 </html>
