@@ -526,8 +526,9 @@ class PlannerEngine:
                 "score": round(mean + bonus, 3), "mean": round(mean, 3),
                 "bonus": round(bonus, 3), "why": why,
             })
-        items = self._dedup(items)[:ARTICLE_FEED_SIZE]
+        items = self._dedup(items)
         items.sort(key=lambda x: (-x["score"], -x["published"]))
+        items = items[:ARTICLE_FEED_SIZE]
         return {"articles": items, "demo": self._meta_get("demo") == "1",
                 "q": q or "", "saved": saved,
                 "last_fetch": float(self._meta_get("last_fetch") or 0),
