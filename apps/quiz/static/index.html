@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Фабрика опросников</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="logo">Фабрика опросников</div>
+    <div class="logo-sub">тренды Wikipedia → викторины</div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="topics">Темы</button>
+      <button class="tab" data-tab="quiz" id="tab-btn-quiz">Викторина</button>
+      <button class="tab" data-tab="history">История</button>
+      <button class="tab" data-tab="adaptation">Адаптация</button>
+    </nav>
+    <div class="sidebar-widget">
+      <h4>Статус</h4>
+      <div class="widget-line" id="sb-llm">…</div>
+      <div class="widget-line dim" id="sb-trends"></div>
+      <div class="widget-line dim" id="sb-diff"></div>
+    </div>
+    <div class="sidebar-footer">
+      <span id="llm-badge" class="badge">…</span>
+      <button id="theme-toggle" class="icon-btn" title="Сменить тему">◐</button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- Темы -->
+    <section id="tab-topics" class="tab-page active">
+      <div class="page-head">
+        <h2>Популярные темы</h2>
+        <button class="btn" id="refresh-topics">Обновить тренды</button>
+      </div>
+      <p class="hint">Топ статей русской Wikipedia за <span id="trend-day">…</span>.
+      Порядок учитывает ваш интерес: выбранные темы поднимаются,
+      пропущенные опускаются.</p>
+      <div class="notice hidden" id="demo-notice">
+        Wikipedia недоступна — показан демо-набор тем из фикстур.
+      </div>
+      <div class="form-row" id="custom-row">
+        <input type="text" id="custom-topic" placeholder="Своя тема: статья Wikipedia, напр. «Марс»">
+        <button class="btn primary" id="custom-create">Создать викторину</button>
+      </div>
+      <div id="topics-list"></div>
+    </section>
+
+    <!-- Викторина -->
+    <section id="tab-quiz" class="tab-page">
+      <div id="quiz-empty">
+        <p class="hint">Викторина не выбрана — вернитесь на вкладку
+        «Темы» и создайте её.</p>
+      </div>
+      <div id="quiz-play" class="hidden">
+        <div class="page-head">
+          <h2 id="quiz-title"></h2>
+          <span class="badge" id="quiz-gen"></span>
+        </div>
+        <div class="q-progress"><div id="q-bar"></div></div>
+        <p class="hint" id="q-counter"></p>
+        <div id="question-box"></div>
+      </div>
+      <div id="quiz-result" class="hidden"></div>
+    </section>
+
+    <!-- История -->
+    <section id="tab-history" class="tab-page">
+      <div class="page-head"><h2>История</h2></div>
+      <p class="hint">Созданные викторины и результаты прохождения.</p>
+      <div id="history-list"></div>
+      <div id="history-detail"></div>
+    </section>
+
+    <!-- Адаптация -->
+    <section id="tab-adaptation" class="tab-page">
+      <div class="page-head">
+        <h2>Адаптация</h2>
+        <button class="btn danger" id="ad-reset">Сбросить веса</button>
+      </div>
+      <p class="hint">Что система выучила на ваших ответах: уровень
+      сложности, веса типов вопросов и интерес к темам.</p>
+      <div class="ad-grid">
+        <div class="panel">
+          <h3>Сложность и типы вопросов</h3>
+          <table class="w" id="types-table"></table>
+        </div>
+        <div class="panel">
+          <h3>Интерес к темам</h3>
+          <table class="w" id="topics-table"></table>
+          <div id="topics-empty" class="hint"></div>
+        </div>
+        <div class="panel full">
+          <h3>Журнал сигналов</h3>
+          <div class="journal" id="journal"></div>
+        </div>
+        <div class="panel full">
+          <h3>Память действий</h3>
+          <div class="journal" id="memory-log"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
