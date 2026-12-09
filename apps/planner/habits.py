@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS habits (
