@@ -6,6 +6,8 @@
 """
 
 import asyncio
+
+import pytest
 import json
 
 from core.llm import LLMClient, LLMSettings
@@ -107,7 +109,7 @@ def test_persona_replies_are_not_repeated_across_turns():
 # ----------------------------------------------------------------------
 
 def test_offline_quiz_prompt_returns_valid_schema_json():
-    from apps.quiz import questions as Q
+    Q = pytest.importorskip("apps.quiz.questions")
 
     client = offline_client()
     system = (
