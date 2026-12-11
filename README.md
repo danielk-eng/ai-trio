@@ -18,7 +18,9 @@
 Больше экранов — чат, память, календарь, привычки, разборы викторин и
 вкладки «Адаптация» всех приложений — в [`docs/screenshots/`](docs/screenshots/).
 Хронология разработки с AI-инструментами — в
-[`docs/AI_HISTORY.md`](docs/AI_HISTORY.md).
+[`docs/AI_HISTORY.md`](docs/AI_HISTORY.md), сценарий показа жюри — в
+[`docs/DEMO.md`](docs/DEMO.md), матрица соответствия заданию — в
+[`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 
 ## Структура
 
