@@ -128,6 +128,25 @@ def test_unknown_quiz_and_bad_topic(client):
     assert r.status_code == 503
 
 
+def test_topic_key_normalizes_underscores():
+    """«Толстой,_Лев» и «Толстой, Лев» — один параметр интереса."""
+    from apps.quiz.engine import topic_key
+    assert topic_key("Толстой,_Лев_Николаевич") == \
+        topic_key("Толстой, Лев Николаевич")
+    assert topic_key("  Байкал  ") == "topic:байкал"
+
+
+def test_underscored_topic_not_penalized_as_skipped(client):
+    """Выбор темы по URL-ключу (с подчёркиваниями) — та же тема, что
+    в кэше трендов с пробелами; «пропущена» ей не пишется."""
+    _create_quiz(client, "Толстой,_Лев_Николаевич")
+    topics = {t["topic"]: t["interest"]
+              for t in client.get("/api/adaptation").json()["topics"]}
+    tolstoy = {k: v for k, v in topics.items() if "толстой" in k}
+    assert len(tolstoy) == 1, tolstoy
+    assert next(iter(tolstoy.values())) > 0.5
+
+
 def test_adaptation_reset(client):
     q = _create_quiz(client, "Луна")
     good = _answers_for(client, q["id"], "all_right")

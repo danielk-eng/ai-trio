@@ -713,13 +713,23 @@ async function loadStats() {
 }
 
 /* ---------- адаптация ---------- */
+function paramLabel(name) {
+  if (name.startsWith("qtype:"))
+    return `вес типа «${name.slice(6)}»`;
+  if (name.startsWith("topic:"))
+    return `интерес к «${name.slice(6).replace(/_/g, " ")}»`;
+  return {
+    difficulty_level: "целевая сложность",
+  }[name] || name;
+}
+
 async function loadAdaptation() {
   const d = await api("/api/adaptation");
   $("#sb-diff").textContent =
     `Сложность: ${d.difficulty_level} · викторин: ${d.stats.quizzes}`;
   $("#types-table").innerHTML =
     "<tr><th>Параметр</th><th>начальное</th><th>текущее</th><th>точность</th></tr>" +
-    `<tr><td>difficulty_level</td><td class="num">${d.initial.difficulty_level}</td>` +
+    `<tr><td>целевая сложность</td><td class="num">${d.initial.difficulty_level}</td>` +
     `<td class="num w-pos">${d.difficulty_level}</td><td class="num">—</td></tr>` +
     d.types.map((t) => {
       const acc = t.n ? `${Math.round(100 * t.ok / t.n)}% (${t.ok}/${t.n})` : "—";
@@ -732,7 +742,7 @@ async function loadAdaptation() {
     $("#topics-table").innerHTML =
       "<tr><th>Тема</th><th>интерес</th></tr>" +
       d.topics.map((t) =>
-        `<tr><td>${t.topic}</td><td class="num ${t.interest > 0.5 ? "w-pos" : t.interest < 0.5 ? "w-neg" : ""}">${t.interest}</td></tr>`).join("");
+        `<tr><td>${t.topic.replace(/_/g, " ")}</td><td class="num ${t.interest > 0.5 ? "w-pos" : t.interest < 0.5 ? "w-neg" : ""}">${t.interest}</td></tr>`).join("");
   } else {
     $("#topics-table").innerHTML = "";
     $("#topics-empty").textContent =
@@ -740,7 +750,7 @@ async function loadAdaptation() {
   }
   $("#journal").innerHTML = d.journal.length
     ? d.journal.map((e) =>
-        `<div class="j-row"><span class="j-val">${e.name}: ${e.old_value === null ? "—" : (+e.old_value).toFixed(3)} → ${(+e.new_value).toFixed(3)}</span> · <span class="j-sig">${e.signal}</span> · <span class="j-sig">${fmtDT(e.ts)}</span></div>`).join("")
+        `<div class="j-row"><span class="j-val">${paramLabel(e.name)}: ${e.old_value === null ? "—" : (+e.old_value).toFixed(3)} → ${(+e.new_value).toFixed(3)}</span> · <span class="j-sig">${e.signal}</span> · <span class="j-sig">${fmtDT(e.ts)}</span></div>`).join("")
     : "<p class='hint'>Журнал пуст — ответы на вопросы заполнят его.</p>";
   $("#memory-log").innerHTML = d.memory.length
     ? d.memory.map((m) =>

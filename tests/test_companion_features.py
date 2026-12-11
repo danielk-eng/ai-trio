@@ -118,6 +118,15 @@ def test_milestone_on_threshold(client):
                 if m["threshold"] == 0.4]) == 1
 
 
+def test_milestone_initial_threshold_fires(client):
+    # Начальный relationship_level равен порогу 0.2 — раньше веха
+    # никогда не срабатывала (old < threshold). Первое же сообщение
+    # должно её зажечь.
+    client.post("/api/chat", json={"text": "привет, это я"})
+    ad = client.get("/api/adaptation").json()
+    assert any(m["threshold"] == 0.2 for m in ad["milestones"])
+
+
 # ----------------------------------------------------------------------
 # 5. Карточка пользователя
 # ----------------------------------------------------------------------
@@ -135,6 +144,20 @@ def test_user_card_autofill_and_edit(client):
     # ручная правка не перезаписывается авто-фактами
     client.post("/api/chat", json={"text": "меня зовут Неанна"})
     assert client.get("/api/user-card").json()["user_card"]["name"] == "Анна"
+
+
+def test_facts_extracted_without_explicit_ya(client):
+    # «я» часто опускается: «живу в Казани», «а ещё люблю кофе» —
+    # факты должны попадать в память и карточку, как обещает ответ.
+    client.post("/api/chat", json={
+        "text": "Я работаю дизайнером и живу в Казани, а ещё люблю кофе"})
+    mem = client.get("/api/memory").json()["memory"]
+    texts = " ".join(m["text"] for m in mem)
+    assert "живёт в Казани" in texts
+    assert "любит кофе" in texts
+    card = client.get("/api/user-card").json()["user_card"]
+    assert card["city"] == "Казани"
+    assert any("кофе" in x for x in card["likes"])
 
 
 # ----------------------------------------------------------------------
@@ -172,7 +195,8 @@ def test_sleepy_reply_and_morning_recap(client, monkeypatch):
     data = r.json()
     assert data["reply"] and len(data["reply"]) < 200
     msgs = client.get("/api/messages").json()["messages"]
-    assert msgs[-1]["kind"] == "sleepy"
+    # сонный ответ в логе (за ним может идти веха отношений — pending)
+    assert any(m["kind"] == "sleepy" for m in msgs)
     # утро: персонаж проснулся и реагирует на ночное письмо
     monkeypatch.setattr(engine, "_asleep", lambda ts=None: False)
     client.post("/api/tick")

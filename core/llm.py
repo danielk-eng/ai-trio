@@ -546,6 +546,7 @@ _TOPIC_BAN = {
     "сейчас", "сегодня", "тебя", "меня", "сам", "сама", "что", "как",
     "делаешь", "занимаешься", "хочешь", "можешь", "быть", "говоришь",
     "думаешь", "знаешь", "сделал", "сделать", "могу", "может", "будет",
+    "расскажи", "скажи", "ответь", "себе", "про", "помнишь",
 }
 
 
@@ -610,7 +611,8 @@ def _offline_persona_reply(
     is_thanks = bool(_THANKS_RE.search(low))
     is_question = "?" in text or bool(
         re.match(r"(?:а\s+)?(что|как|кто|где|когда|почему|зачем|"
-                 r"сколько|какой|какая|какие|чей|есть ли)\b", low))
+                 r"сколько|какой|какая|какие|чей|есть ли)\b", low)) \
+        or bool(re.match(r"(?:расскажи|скажи|ответь|интересно)\b", low))
     introduced = bool(_extract_user_facts(text))
 
     short = "отвечай кратко" in system or "немногослов" in traits
@@ -739,6 +741,55 @@ def _offline_persona_reply(
                 f"Да, это по мне.{(' Я вообще ' + bio_bit + '.') if bio_bit else ''}",
             ]
             reply = _pick(templates, salt, prev_norm)
+        elif re.search(r"(?:расскажи|скажи)\s+(?:мне\s+)?(?:о|про)\s+себ|"
+                       r"кто ты такая|кто ты такой|а ты кто|"
+                       r"ты кто такая|ты кто такой", low):
+            bio1 = _bio_first_person(bio) if bio else ""
+            templates = [
+                f"Я {name}" + (f" — {bio1}." if bio1 else ".")
+                + f" Сейчас {activity}. А ты что расскажешь?",
+                f"{_cap(name)}, это я."
+                + (f" Если коротко: {bio1}." if bio1 else "")
+                + " Что ещё хочешь узнать?",
+                (f"{_cap(bio1)} — вот и вся я." if bio1
+                 else f"Я {name}.")
+                + " А ты сам-то кто?",
+            ]
+            reply = _pick(templates, salt, prev_norm)
+        elif re.search(r"что ты (?:обо мне )?(?:помнишь|знаешь|запомнила)|"
+                       r"ты помнишь|помнишь (?:ли )?(?:меня|обо мне)|"
+                       r"кто я\b|что ты про меня", low):
+            known: list[str] = []
+            if uname:
+                known.append(f"тебя зовут {uname}")
+            if facts.get("job"):
+                known.append(f"ты работаешь {facts['job']}")
+            if facts.get("city"):
+                c = facts["city"]
+                known.append(f"живёшь {c}" if c.startswith("в ")
+                             else f"ты {c}")
+            if facts.get("age"):
+                known.append(f"тебе {facts['age']}")
+            if facts.get("likes"):
+                known.append(f"любишь {facts['likes']}")
+            if facts.get("has"):
+                known.append(f"у тебя есть {facts['has']}")
+            if known:
+                listing = ", ".join(known)
+                templates = [
+                    f"Помню, конечно{uname_part}: {listing}. "
+                    "Это всё из наших разговоров.",
+                    f"Держу в голове{uname_part}: {listing}. "
+                    "Что-то ещё расскажешь?",
+                ]
+            else:
+                templates = [
+                    "Пока почти ничего — только что познакомились. "
+                    "Расскажи о себе, я запомню.",
+                    "Знаю пока немного. Поделись чем-нибудь о себе — "
+                    "я слушаю.",
+                ]
+            reply = _pick(templates, salt, prev_norm)
         else:
             topic = _topic_word(text)
             t = f" про «{topic}»" if topic else ""
@@ -828,8 +879,12 @@ def _offline_persona_reply(
                 "",
             ], salt + "|mood", prev_norm)
     elif upbeat:
-        if not re.search(r"[☀-➿\U0001f300-\U0001faff]", reply):
+        # Эмодзи не клеим на поддержку при грустном сообщении —
+        # это разнобой по тону; восклицание ставим только заменой
+        # финальной точки, иначе выходило «…✨!».
+        if sentiment >= 0 and \
+                not re.search(r"[☀-➿\U0001f300-\U0001faff]", reply):
             reply += _pick([" 🙂", " ✨", " 😊"], salt + "|emoji", prev_norm)
-        if "!" not in reply:
-            reply = reply.rstrip(".") + "!"
+        if sentiment > -0.3 and "!" not in reply and reply.endswith("."):
+            reply = reply[:-1] + "!"
     return reply.strip()

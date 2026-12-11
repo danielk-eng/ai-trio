@@ -166,6 +166,17 @@ async function sendMessage(text) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
     });
+    if (!resp.ok) {
+      let detail = "";
+      try {
+        const err = await resp.json();
+        if (err.detail) detail = String(err.detail);
+      } catch (_) {}
+      const e = new Error(detail ||
+        "Не удалось получить ответ. Попробуй ещё раз.");
+      e.userText = true;
+      throw e;
+    }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -213,6 +224,7 @@ async function sendMessage(text) {
   } catch (e) {
     if (preview)
       preview.querySelector(".msg-text").textContent =
+        (e && e.userText && e.message) ||
         "Не удалось получить ответ. Попробуй ещё раз.";
   }
   setTyping(false);

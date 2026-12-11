@@ -17,6 +17,13 @@ WEEKDAYS: dict[str, int] = {
     "понедельник": 0, "вторник": 1, "сред": 2, "четверг": 3,
     "пятниц": 4, "суббот": 5, "воскресен": 6,
 }
+# Общепринятые сокращения дней недели — только как отдельные слова.
+WEEKDAY_ABBR: dict[str, int] = {
+    "пн": 0, "вт": 1, "ср": 2, "чт": 3, "пт": 4, "сб": 5, "вс": 6,
+}
+# «сред» — стем среды, но префикс и у «среди/средний/средство».
+_WEDNESDAY_RE = re.compile(r"сред(?:а|у|ы|е|ой|ою|ам|ах|ами|ь)?$")
+_NOT_WEEKDAY = {"среди", "средство", "средства"}
 MONTHS: dict[str, int] = {
     "январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6,
     "июл": 7, "август": 8, "сентябр": 9, "октябр": 10, "ноябр": 11,
@@ -33,16 +40,27 @@ class ParsedEvent:
     repeat_weekdays: list[int] = field(default_factory=list)
 
 
+def _weekday_of(token: str) -> int | None:
+    """День недели для слова или None (полные формы + сокращения)."""
+    token = token.lower()
+    if token in WEEKDAY_ABBR:
+        return WEEKDAY_ABBR[token]
+    if token in _NOT_WEEKDAY:
+        return None
+    for name, dow in WEEKDAYS.items():
+        if token.startswith(name):
+            # «сред» — стем среды; «средний», «среди» — нет.
+            if name == "сред" and not _WEDNESDAY_RE.fullmatch(token):
+                continue
+            return dow
+    return None
+
+
 def _weekdays_in(text: str) -> list[int]:
     """Все упомянутые дни недели (совпадение по началу слова)."""
-    found = set()
-    for token in re.findall(r"[а-яё]+", text.lower()):
-        if token in {"среди", "средства", "средство"}:
-            continue
-        for name, dow in WEEKDAYS.items():
-            if token.startswith(name):
-                found.add(dow)
-                break
+    found = {_weekday_of(token)
+             for token in re.findall(r"[а-яё]+", text.lower())}
+    found.discard(None)
     return sorted(found)
 
 
@@ -143,15 +161,22 @@ def parse_event_text(text: str, now: float | None = None) -> ParsedEvent | None:
                         second=0, microsecond=0)
 
     # Заголовок: убираем день/время/маркеры и служебные слова.
-    wd = "|".join(WEEKDAYS)
     mo = "|".join(MONTHS)
     title = re.sub(
         rf"\b(?:сегодня|завтра|послезавтра|утром|вечером|днём|ночью)\b|"
         rf"\b\d{{1,2}}[.]\d{{1,2}}(?:[.]\d{{2,4}})?\b|"
-        rf"\b\d{{1,2}}\s+(?:{mo})[а-яё]*\b|\b(?:{wd})[а-яё]*\b",
+        rf"\b\d{{1,2}}\s+(?:{mo})[а-яё]*\b",
         " ", rest, flags=re.IGNORECASE)
+    title = re.sub(
+        r"[а-яёА-ЯЁ]+",
+        lambda m: " " if _weekday_of(m.group(0)) is not None
+        else m.group(0), title)
     title = re.sub(r"\s+", " ", title).strip(" ,.!—-")
-    title = re.sub(r"^(?:и|в|во|на|к|по|с)\s+", "", title)
+    prev = None
+    while prev != title:
+        prev = title
+        title = re.sub(r"^(?:и|в|во|на|к|по|с)\s+", "", title)
+        title = re.sub(r"\s+(?:и|в|во|на|к|по|с)$", "", title)
     if not title:
         title = "Событие"
     return ParsedEvent(title=title[0].upper() + title[1:],

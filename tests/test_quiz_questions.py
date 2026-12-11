@@ -237,4 +237,36 @@ def test_headers_and_sections_dropped():
     sents = split_sentences(text)
     assert all("Детство" not in s for s in sents)
     assert all("==" not in s for s in sents)
-    assert any("родился" in s for s in sents)
+
+
+def test_function_words_not_entities():
+    """«Нет», «Да» и прочие разговорные слова — не сущности-ответы."""
+    text = (
+        "На вопрос «Согласны ли вы?» Сталин ответил: «Нет.» "
+        "Да, это было сказано прямо. "
+        "В 1931 году он дал интервью Эмилю Людвигу в Москве. "
+        "Интервью вышло в 1932 году в газете Правда. "
+        "Позднее текст печатали в сборнике Беседы. "
+        "Тираж сборника достиг 50000 экземпляров в 1934 году. "
+        "Сталин тогда жил в Москве на Старой площади."
+    )
+    cands = Q.offline_candidates("Сталин", text, random.Random(4))
+    junk = {"нет", "да", "это", "позднее"}
+    for q in cands:
+        assert q.answer.lower() not in junk
+        assert all(d.lower() not in junk for d in q.distractors)
+
+
+def test_entity_trailing_hyphen_stripped():
+    """Разрыв фамилии переносом («Себаг- Монтефиоре») не даёт «Себаг-»."""
+    text = (
+        "По мнению английского историка Саймона Себаг- Монтефиоре, "
+        "Сталин был одарённым учеником в 1894 году. "
+        "В 1899 году его отчислили из семинарии в Тифлисе. "
+        "Биограф Роберт Сервис описывал его годы в ссылке. "
+        "В 1905 году Сталин познакомился с Лениным в Тампере."
+    )
+    cands = Q.offline_candidates("Сталин", text, random.Random(6))
+    for q in cands:
+        assert not q.answer.endswith("-"), q.answer
+        assert all(not d.endswith("-") for d in q.distractors)

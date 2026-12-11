@@ -193,8 +193,13 @@ def score_quiz(
 
 
 def topic_key(topic: str) -> str:
-    """Имя параметра интереса для темы (динамический параметр)."""
-    slug = re.sub(r"\s+", " ", topic.strip().lower())[:40]
+    """Имя параметра интереса для темы (динамический параметр).
+
+    URL-ключи статей («Сталин,_Иосиф») и отображаемые названия
+    («Сталин, Иосиф») приводятся к одной форме — иначе одна тема
+    получает два параметра интереса.
+    """
+    slug = re.sub(r"[_\s]+", " ", topic.strip().lower())[:40]
     return f"topic:{slug}"
 
 
@@ -224,6 +229,32 @@ class QuizEngine:
             if col not in cols:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        # Старые ключи «topic:X,_Y» (URL-формы) слить в канонические.
+        if not self._meta_get("topic_keys_migrated"):
+            rows = self._conn.execute(
+                "SELECT name, value FROM adaptation_params "
+                "WHERE name LIKE 'topic:%'").fetchall()
+            for r in rows:
+                canon = topic_key(r["name"][len("topic:"):])
+                if canon == r["name"]:
+                    continue
+                cur = self._conn.execute(
+                    "SELECT value FROM adaptation_params WHERE name=?",
+                    (canon,)).fetchone()
+                if cur is None:
+                    self._conn.execute(
+                        "UPDATE adaptation_params SET name=? WHERE name=?",
+                        (canon, r["name"]))
+                else:  # оставить значение, дальше всего ушедшее от 0.5
+                    keep = r["value"] if abs(r["value"] - 0.5) > \
+                        abs(cur["value"] - 0.5) else cur["value"]
+                    self._conn.execute(
+                        "UPDATE adaptation_params SET value=? WHERE name=?",
+                        (keep, canon))
+                    self._conn.execute(
+                        "DELETE FROM adaptation_params WHERE name=?",
+                        (r["name"],))
+            self._meta_set("topic_keys_migrated", "1")
         self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -422,7 +453,8 @@ class QuizEngine:
                          signal=f"выбрана тема «{art.title}»")
         rows = self._conn.execute("SELECT article FROM trend_cache").fetchall()
         for r in rows:
-            if r["article"] != art.article:
+            # Сравнение по каноническому ключу: «X,_Y» и «X, Y» — одна тема.
+            if topic_key(r["article"]) != topic_key(art.article):
                 self._bump_topic(r["article"], -0.02,
                                  signal=f"пропущена при выборе «{art.title}»")
         self.memory.add(

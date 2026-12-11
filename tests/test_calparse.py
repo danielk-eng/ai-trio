@@ -73,3 +73,38 @@ def test_no_time_defaults_9():
 
 def test_unparseable_returns_none():
     assert parse_event_text("просто заметка без даты", now=NOW) is None
+
+
+def test_weekday_abbreviation_repeat():
+    # «пн» — сокращение: повтор должен распознаться и не попасть в заголовок.
+    ev = parse_event_text("каждый пн в 9 зарядка", now=NOW)
+    assert ev is not None
+    assert ev.repeat_weekdays == [0]
+    assert ev.title == "Зарядка"
+
+
+def test_weekday_abbreviation_list():
+    ev = parse_event_text("звонок по пн и чт в 10", now=NOW)
+    assert ev is not None
+    assert ev.repeat_weekdays == [0, 3]
+    assert "пн" not in ev.title.lower() and "чт" not in ev.title.lower()
+
+
+def test_weekday_abbreviation_single():
+    # среда сейчас; «в сб» → ближайшая суббота 12.12
+    ev = parse_event_text("в сб в 11 доставка", now=NOW)
+    d = datetime.fromtimestamp(ev.start_ts)
+    assert d.weekday() == 5 and (d.month, d.day) == (12, 12)
+    assert ev.title == "Доставка"
+
+
+def test_sreda_prefix_words_not_weekday():
+    # «среди»/«средний» начинаются со стема «сред», но дня недели нет.
+    ev = parse_event_text("встреча среди соседей завтра в 10", now=NOW)
+    assert ev is not None and ev.repeat_weekdays == []
+    assert "среди" in ev.title.lower()
+    ev2 = parse_event_text("обед со средним звеном в пятницу в 13", now=NOW)
+    assert ev2 is not None
+    d = datetime.fromtimestamp(ev2.start_ts)
+    assert d.weekday() == 4  # только пятница, не среда
+    assert "средним" in ev2.title.lower()

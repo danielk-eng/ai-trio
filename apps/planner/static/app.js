@@ -444,6 +444,24 @@ async function loadDigest() {
 }
 
 /* ==================== АДАПТАЦИЯ ==================== */
+const DOW_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+function paramLabel(name, labels) {
+  if (name.startsWith("bandit:")) {
+    const f = name.slice(7);
+    return `вес «${(labels && labels[f]) || f}»`;
+  }
+  if (name.startsWith("habit_p:")) {
+    const p = name.split(":");
+    const dow = DOW_SHORT[+p[2]] || p[2];
+    return `привычка «${p[1]}» в ${dow}`;
+  }
+  return {
+    bandit_theta_norm: "норма весов бандита",
+    habit_remind_threshold: "порог напоминаний о привычках",
+    habit_xp_total: "суммарный XP привычек",
+  }[name] || name;
+}
+
 async function loadAdaptation() {
   const d = await api("/api/adaptation");
   const weights = [...d.bandit.weights].sort((a, b) => Math.abs(b.theta) - Math.abs(a.theta));
@@ -458,7 +476,7 @@ async function loadAdaptation() {
   $("#params-table").innerHTML =
     "<tr><th>Параметр</th><th>начальное</th><th>текущее</th></tr>" +
     scalar.map((k) =>
-      `<tr><td>${k}</td><td class="num">${(d.initial[k] ?? "—").toString().slice(0, 8)}</td><td class="num">${d.current[k].toFixed(3)}</td></tr>`).join("");
+      `<tr><td>${esc(paramLabel(k, d.bandit.labels))}</td><td class="num">${(d.initial[k] ?? "—").toString().slice(0, 8)}</td><td class="num">${d.current[k].toFixed(3)}</td></tr>`).join("");
   $("#habit-probs").innerHTML = d.habits.length
     ? d.habits.map((h) => {
         const todayDow = (new Date().getDay() + 6) % 7;
@@ -467,7 +485,7 @@ async function loadAdaptation() {
     : "Привычек пока нет.";
   $("#journal").innerHTML = d.journal.length
     ? d.journal.map((e) =>
-        `<div class="j-row"><span class="j-val">${e.name}: ${e.old_value === null ? "—" : (+e.old_value).toFixed(3)} → ${(+e.new_value).toFixed(3)}</span> · <span class="j-sig">${esc(e.signal)}</span> · <span class="j-sig">${fmtDT(e.ts)}</span></div>`).join("")
+        `<div class="j-row"><span class="j-val">${esc(paramLabel(e.name, d.bandit.labels))}: ${e.old_value === null ? "—" : (+e.old_value).toFixed(3)} → ${(+e.new_value).toFixed(3)}</span> · <span class="j-sig">${esc(e.signal)}</span> · <span class="j-sig">${fmtDT(e.ts)}</span></div>`).join("")
     : "<p class='hint'>Журнал пуст — действия пользователя заполнят его.</p>";
 }
 

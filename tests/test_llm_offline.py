@@ -220,3 +220,54 @@ def test_offline_unknown_json_prompt_returns_empty_object():
     ]))
     json.loads(resp.content)  # валидный JSON
     run(client.close())
+
+
+def test_persona_memory_recall_question():
+    """«Что ты помнишь обо мне?» перечисляет факты из воспоминаний."""
+    client = offline_client()
+    system = (PERSONA_SYSTEM
+              + "\nВоспоминания:\n- Пользователя зовут Аня.\n"
+                "- Пользователь любит кошек.\n"
+                "- Пользователь живёт в Казани.")
+    reply = _chat(client, [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "Что ты помнишь обо мне?"},
+    ])
+    assert "Аня" in reply and "кошек" in reply and "Казани" in reply
+    run(client.close())
+
+
+def test_persona_tell_about_yourself_uses_bio():
+    """«Расскажи о себе» отвечает биографией, а не общей отпиской."""
+    client = offline_client()
+    reply = _chat(client, [
+        {"role": "system", "content": PERSONA_SYSTEM},
+        {"role": "user", "content": "Расскажи о себе"},
+    ])
+    assert "Мира" in reply
+    assert "редактор" in reply or "кофе" in reply or "прогул" in reply
+    run(client.close())
+
+
+def test_persona_no_stray_exclamation_after_emoji():
+    """«…✨!» — артефакт склейки; после эмодзи восклицания не ставим."""
+    client = offline_client()
+    for msg in ("привет", "расскажи что-нибудь", "а ещё?", "супер!"):
+        reply = _chat(client, [
+            {"role": "system", "content": PERSONA_SYSTEM},
+            {"role": "user", "content": msg},
+        ])
+        assert not reply.rstrip().endswith(("✨!", "🙂!", "😊!")), reply
+    run(client.close())
+
+
+def test_persona_no_emoji_on_supportive_reply():
+    """На тяжёлое сообщение ответ — поддержка без весёлых эмодзи."""
+    client = offline_client()
+    reply = _chat(client, [
+        {"role": "system", "content": PERSONA_SYSTEM},
+        {"role": "user", "content": "мне очень плохо, всё ужасно и грустно"},
+    ])
+    assert "✨" not in reply and "🙂" not in reply and "😊" not in reply
+    assert not reply.rstrip().endswith("!") or reply.count("!") == 0
+    run(client.close())
