@@ -64,6 +64,13 @@ for sec in ["Данные и сброс", "Внешние сервисы", "Оп
 
 for app, meta in APPS.items():
     root = DST / app
+    envfile = root / ".env"
+    saved_env = None
+    if envfile.exists():
+        saved_env = root.parent / (app + ".envbackup")
+        if saved_env.exists():
+            saved_env.unlink()
+        envfile.rename(saved_env)
     gitdir = root / ".git"
     saved_git = None
     if gitdir.exists():
@@ -121,6 +128,8 @@ for app, meta in APPS.items():
         if src_doc.exists():
             shutil.copy2(src_doc, root / "docs" / doc)
     # git
+    if saved_env is not None and saved_env.exists():
+        saved_env.rename(root / ".env")
     if saved_git is not None and saved_git.exists():
         root.mkdir(parents=True, exist_ok=True)
         saved_git.rename(root / ".git")
