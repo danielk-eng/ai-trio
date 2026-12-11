@@ -333,6 +333,9 @@ explanation, type, difficulty}`; ответ парсится с валидаци
   или `POST /api/adaptation/reset` соответствующего приложения.
 - Полный сброс companion (память + диалог + персона + эмоции): кнопка
   `↺` в сайдбаре или `POST /api/reset`.
+- Экспорт/импорт полного состояния одним JSON: `GET /api/export` и
+  `POST /api/import` во всех трёх приложениях (в companion — кнопки
+  ⇩/⇧ в футере; в planner и quiz — только API).
 
 ## Сигналы адаптации
 

@@ -5,6 +5,7 @@
 """
 
 import time
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -245,3 +246,26 @@ def test_demo_not_reseeded_after_reset(tmp_path, monkeypatch):
     with TestClient(create_app(data_dir=d)) as c2:
         assert c2.get("/api/habits").json()["demo"] is False
         assert c2.get("/api/habits").json()["habits"] == []
+
+
+def test_export_import_roundtrip(client):
+    client.post("/api/habits", json={"name": "пить воду"})
+    client.post("/api/keywords", json={"word": "спойлер", "kind": "mute"})
+
+    exported = client.get("/api/export").json()
+    assert exported["app"] == "planner" and exported["version"] == 1
+    blob = json.loads(json.dumps(exported))
+
+    client.post("/api/adaptation/reset")
+    r = client.post("/api/import", json=blob)
+    assert r.status_code == 200
+    assert r.json()["imported"]["habits"] >= 1
+    assert any(h["name"] == "пить воду"
+               for h in client.get("/api/habits").json()["habits"])
+    kw = client.get("/api/keywords?kind=mute").json()
+    assert any(k["word"] == "спойлер" for k in kw["keywords"])
+
+
+def test_import_invalid(client):
+    r = client.post("/api/import", json={"version": 9, "app": "planner"})
+    assert r.status_code == 400
