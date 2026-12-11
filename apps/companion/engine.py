@@ -18,7 +18,7 @@ from core.adaptation import AdaptationStore
 from core.llm import LLMClient, LLMSettings
 from core.memory import MemoryRecord, MemoryStream
 from core.persona import EmotionalState, PersonaCard
-from core.text import lexical_sentiment
+from core.text import lexical_sentiment, is_female_name, genderize
 
 from . import life, presets
 
@@ -301,7 +301,8 @@ class CompanionEngine:
         for i, ev in enumerate(events[-12:]):
             self.emotion.apply(ev.d_valence, ev.d_arousal, now=ev.ts)
             self.memory.add(
-                f"[жизнь] {ev.text} (занятие: {ev.activity})",
+                f"[жизнь] {genderize(ev.text, feminine=self._fem())} "
+                f"(занятие: {ev.activity})",
                 type="life", importance=4, ts=ev.ts,
             )
             rng = random.Random(int(ev.ts) ^ 0x5F3759DF)
@@ -309,9 +310,12 @@ class CompanionEngine:
                 rng.random() < initiative * 0.4
             # Пишем первым только про свежие события (последние 2 слота)
             if wants_message and ev.ts > now - 2 * life.HOUR:
-                self._add_message("character",
-                                  life.proactive_text(ev, self.persona.name),
-                                  ts=ev.ts, pending=True, kind="life")
+                self._add_message(
+                    "character",
+                    genderize(
+                        life.proactive_text(ev, self.persona.name),
+                        feminine=self._fem()),
+                    ts=ev.ts, pending=True, kind="life")
         self.emotion.decay(now)
         self._save_emotion()
         self._meta_set("last_slot", str(cur_slot))
@@ -354,9 +358,11 @@ class CompanionEngine:
             f"Ночью пользователь написал {n} {word}: "
             + "; ".join(q[:60] for q in queue[-3:]),
             type="life", importance=6, ts=now)
-        text = (f"Доброе утро! Проснулась и прочитала тво"
-                f"{'ё' if n == 1 else 'и'} {word} ночью — "
-                f"про «{excerpt}». Всё в порядке? Я уже на связи.")
+        text = genderize(
+            f"Доброе утро! Проснулась и прочитала тво"
+            f"{'ё' if n == 1 else 'и'} {word} ночью — "
+            f"про «{excerpt}». Всё в порядке? Я уже на связи.",
+            feminine=self._fem())
         self._add_message("character", text, ts=now,
                           pending=True, kind="night")
 
@@ -404,7 +410,9 @@ class CompanionEngine:
                 + ("это согревает." if user_msgs >= 3 else
                    "коротко, но приятно."))
             if facts:
-                parts.append(f"Узнала новое: {facts[0]}.")
+                parts.append(genderize(
+                    f"Узнала новое: {facts[0]}.",
+                    feminine=self._fem()))
         else:
             parts.append("С тобой так и не пересеклись — надеюсь, "
                          "у тебя был хороший день.")
@@ -440,8 +448,11 @@ class CompanionEngine:
         else:
             group = "mid"
         rng = random.Random(int(now // 60) ^ 0x5F37)
-        self._add_message("character", rng.choice(_FOLLOWUP_LINES[group]),
-                          pending=True, kind="followup")
+        self._add_message(
+            "character",
+            genderize(rng.choice(_FOLLOWUP_LINES[group]),
+                      feminine=self._fem()),
+            pending=True, kind="followup")
         self._meta_set("last_followup_ts", str(now))
 
     def start_ticker(self) -> None:
@@ -538,8 +549,9 @@ class CompanionEngine:
         «и» считаем началом новой клаузы.
         """
         cut = re.split(
-            rf"\s+и\s+(?=(?:я\s+)?(?:{cls._FP_VERBS})\b)"
-            r"|\s+(?=я\s|мне\s|мой\s|моя\s|мои\s)|,",
+            rf"\s+и\s+(?=(?:я\s+)?(?:{cls._FP_VERBS})\b|у\s+меня|ещё|еще)"
+            r"|\s+(?=я\s|мне\s|мой\s|моя\s|мои\s|у\s+меня|а\s+ещё|а\s+еще)"
+            r"|,",
             fragment, maxsplit=1)[0]
         return cut.strip(" ,;.")
 
@@ -565,13 +577,38 @@ class CompanionEngine:
              "Пользователь родом из {}"),
             (r"мой любимый\s+([^.,;!?]+)", "Любимое у пользователя: {}"),
             (r"моя любимая\s+([^.,;!?]+)", "Любимое у пользователя: {}"),
+            (r"у меня есть\s+([^.,;!?]+)", "У пользователя есть {}"),
         ]:
             m = re.search(pat, text, re.IGNORECASE)
             if m:
                 frag = self._cut_clause(m.group(1))[:80]
                 if frag:
                     facts.append(tpl.format(frag))
+        m = re.search(
+            r"мо(?:его|ю|й)\s+(кота?|кошку|собаку|пса|пёс|хомяка|попугая|"
+            r"крысу|черепаху|ёжика|ежа|кролика)\s+зовут\s+"
+            r"([А-Яа-яЁёA-Za-z]+)", text, re.IGNORECASE)
+        if m:
+            facts.append(f"У пользователя есть {m.group(1).lower()} "
+                         f"{m.group(2)}")
+            facts.append(f"Питомца пользователя зовут {m.group(2)}")
+        m = re.search(r"мне\s+(\d{1,3})\s*(?:лет|года?)\b", text,
+                      re.IGNORECASE)
+        if m:
+            facts.append(f"Пользователю {m.group(1)} лет")
+        m = re.search(
+            r"(?:у меня|у нас)\s+(завтра|послезавтра|скоро|на этой неделе|"
+            r"на днях|в выходные)\s+([^.,;!?]{3,60})", text, re.IGNORECASE)
+        if m:
+            frag = self._cut_clause(m.group(2))[:60]
+            if frag:
+                facts.append(
+                    f"У пользователя {m.group(1).lower()} {frag}")
         return facts
+
+    def _fem(self) -> bool:
+        """Пол персоны для согласования реплик по роду."""
+        return is_female_name(self.persona.name)
 
     def _adapt_from_message(self, text: str, sentiment: float) -> None:
         """Сигналы адаптации по сообщению пользователя."""
@@ -626,8 +663,10 @@ class CompanionEngine:
                      "text": text}]
                 self._meta_set("milestones",
                                json.dumps(done, ensure_ascii=False))
-                self._add_message("character", text,
-                                  pending=True, kind="milestone")
+                self._add_message(
+                    "character",
+                    genderize(text, feminine=self._fem()),
+                    pending=True, kind="milestone")
 
     # ------------------------------------------------------------------
     # Карточка пользователя (distilled-профиль)
@@ -830,8 +869,10 @@ class CompanionEngine:
         """Ночью персонаж спит: сонная однострочная реакция вместо ответа."""
         sentiment, _ = await self._prepare_turn(text)
         salt = f"{text}|{self._msg_count()}"
-        reply = _SLEEPY_LINES[zlib.crc32(salt.encode())
-                              % len(_SLEEPY_LINES)]
+        reply = genderize(
+            _SLEEPY_LINES[zlib.crc32(salt.encode())
+                          % len(_SLEEPY_LINES)],
+            feminine=self._fem())
         out = await self._finish_turn(text, sentiment, reply,
                                       self.llm.offline, kind="sleepy")
         self._enqueue_night(text)
@@ -898,8 +939,10 @@ class CompanionEngine:
         activity = self.current_activity()["self"]
         self._add_message(
             "character",
-            f"Привет! Я {card.name}. Сейчас {activity} — "
-            "расскажи о себе, буду рада познакомиться.",
+            genderize(
+                f"Привет! Я {card.name}. Сейчас {activity} — "
+                "расскажи о себе, буду рада познакомиться.",
+                feminine=is_female_name(card.name)),
             pending=True)
         return card
 
