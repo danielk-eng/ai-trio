@@ -64,6 +64,13 @@ for sec in ["Данные и сброс", "Внешние сервисы", "Оп
 
 for app, meta in APPS.items():
     root = DST / app
+    gitdir = root / ".git"
+    saved_git = None
+    if gitdir.exists():
+        saved_git = root.parent / (app + ".gitbackup")
+        if saved_git.exists():
+            shutil.rmtree(saved_git)
+        gitdir.rename(saved_git)
     if root.exists():
         shutil.rmtree(root)
     # layout
@@ -99,11 +106,28 @@ for app, meta in APPS.items():
         f"через встроенный офлайн-движок.\n\n"
         f"## Быстрый старт\n\n```bash\npip install -r requirements.txt\npython -m apps.{app}\n```\n"
     )
-    (root / "README.md").write_text(header + "\n" + app_section + shared_sections + "\n", encoding="utf-8")
+    # screenshots gallery for GitHub-first impression
+    shots = sorted((root / "docs/screenshots").glob("*.png"))
+    gallery = ""
+    if shots:
+        gallery = "\n## Скриншоты\n\n" + "\n".join(
+            f"![{png.stem}](docs/screenshots/{png.name})" for png in shots[:3]
+        ) + "\n"
+    extra_links = "\n## Материалы\n\n- [История работы с ИИ](docs/AI_HISTORY.md)\n- [Все скриншоты](docs/screenshots/)\n"
+    (root / "README.md").write_text(header + gallery + "\n" + app_section + shared_sections + extra_links + "\n", encoding="utf-8")
+    # submission docs
+    for doc in ["AI_HISTORY.md"]:
+        src_doc = SRC / "docs" / doc
+        if src_doc.exists():
+            shutil.copy2(src_doc, root / "docs" / doc)
     # git
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+    if saved_git is not None and saved_git.exists():
+        root.mkdir(parents=True, exist_ok=True)
+        saved_git.rename(root / ".git")
+    if not (root / ".git").exists():
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(["git", "-c", "user.name=Devin", "-c", "user.email=158243242+devin-ai-integration[bot]@users.noreply.github.com",
-                    "commit", "-q", "-m", f"{meta['title']}: standalone-сборка из монорепо ai-trio"], cwd=root, check=True)
+                    "commit", "-q", "-m", f"{meta['title']}: standalone-сборка из монорепо ai-trio", "--allow-empty"], cwd=root, check=True)
     print(f"{app}: ok")
 print("done")
