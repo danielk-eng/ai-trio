@@ -205,6 +205,14 @@
         <p class="hint">Демо-контент первого запуска (привычки, события)
         удаляется без возврата, пользовательские данные остаются.</p>
         <button class="btn small danger" id="demo-reset">Убрать демо-контент</button>
+        <div class="subhead">Состояние</div>
+        <div class="form-row" style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn small" id="state-export">Экспорт .json</button>
+          <input type="file" id="state-file"
+                 accept=".json,application/json" class="hidden">
+          <button class="btn small" id="state-pick">Импорт из файла…</button>
+        </div>
+        <p class="hint" id="state-status"></p>
       </div>
       <div class="panel c-violet">
         <h3>О системе</h3>
