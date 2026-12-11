@@ -5,7 +5,8 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from apps.planner import feeds
-from apps.planner.feeds import load_demo_articles, parse_feed
+from apps.planner.feeds import (load_demo_articles, parse_feed,
+                                truncate_text)
 from apps.planner.topics import detect_topic
 
 
@@ -67,6 +68,36 @@ def test_topics_detect():
     assert detect_topic("Учёные исследовали нейросеть", "") == "наука"
     assert detect_topic("Центробанк поднял ставку", "инфляция рынок") == "экономика"
     assert detect_topic("Random words nothing", "") == "прочее"
+
+
+def test_truncate_never_midword():
+    text = ("Первое предложение новости. " * 10).strip()
+    out = truncate_text(text, max_len=80)
+    assert len(out) <= 80
+    # обрезка по границе предложения — без многоточия посреди слова
+    assert out.endswith(".")
+    # длинное предложение без точек — режется по пробелу + «…»
+    long = "слово " * 100
+    out2 = truncate_text(long.strip(), max_len=50)
+    assert out2.endswith("…")
+    assert not out2[:-1].endswith(" ")
+    last_word = out2[:-1].split()[-1]
+    assert last_word in long.split()
+    # короткий текст не трогаем
+    assert truncate_text("коротко", 100) == "коротко"
+
+
+def test_parse_feed_summary_not_midword():
+    desc = "А" * 500 + " кончаетсясловом " + "Б" * 300
+    xml = f"""<?xml version="1.0"?>
+    <rss version="2.0"><channel>
+      <item><title>Т</title><link>https://x/1</link><guid>g1</guid>
+        <description>{desc}</description></item>
+    </channel></rss>"""
+    s = parse_feed(xml, source="Тест")[0].summary
+    assert len(s) <= 600
+    assert s.endswith("…") or s.endswith(".")
+    assert not s[:-1].endswith("А")  # не середина «ААА…»
 
 
 def test_bad_xml_raises():

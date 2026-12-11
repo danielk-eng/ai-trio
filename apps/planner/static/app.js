@@ -93,82 +93,163 @@ function sparkline(svg, values, stroke) {
 /* ==================== НОВОСТИ ==================== */
 let newsQ = "", newsSaved = false;
 
+/* Человеческие формулировки вместо весов бандита. */
+function whyPhrase(w) {
+  const f = w.feature, neg = w.contrib < 0;
+  let base;
+  if (f.startsWith("topic:"))
+    base = `тема «${f.slice(6)}» вам ${neg ? "не близка" : "интересна"}`;
+  else if (f === "source:custom")
+    base = "ваш личный источник";
+  else if (f.startsWith("source:"))
+    base = `источник «${f.slice(7)}» ${neg ? "вас разочаровал" : "вам подходит"}`;
+  else if (f === "fav")
+    base = "есть ваши любимые слова";
+  else if (f === "freshness")
+    base = "новость свежая";
+  else if (f === "length")
+    base = "подробная аннотация";
+  else base = FEATURE_WORDS[f] || f;
+  return base;
+}
+const FEATURE_WORDS = { bias: "общий фон ваших интересов" };
+
+function avatarLetter(name) {
+  const ch = (name || "?").trim().charAt(0).toUpperCase();
+  return /[A-Za-zА-Яа-яЁё0-9]/.test(ch) ? ch : "•";
+}
+const readMinutes = (a) => {
+  const words = ((a.summary || "") + " " + a.title).split(/\s+/).length;
+  return words ? Math.max(1, Math.round(words / 180)) : 0;
+};
+
+function newsStatus(msg) {
+  const el = $("#news-status");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add("hidden"), 4000);
+}
+
 async function loadNews() {
   const list = $("#news-list");
   const params = new URLSearchParams();
   if (newsQ) params.set("q", newsQ);
   if (newsSaved) params.set("saved", "1");
-  const data = await api("api/news" + (params.size ? "?" + params : ""));
+  let data;
+  try {
+    data = await api("api/news" + (params.size ? "?" + params : ""));
+  } catch (e) {
+    list.innerHTML = `<div class="news-empty">
+      <p>Не удалось загрузить ленту: ${esc(e.message)}</p>
+      <button class="btn small" id="news-retry">Обновить</button></div>`;
+    $("#news-retry")?.addEventListener("click", loadNews);
+    return;
+  }
   $("#demo-notice").classList.toggle("hidden", !data.demo);
   const errs = Object.keys(data.errors || {});
   $("#news-errors").innerHTML = errs.length
-    ? `<p class="hint">Не загрузились: ${errs.map(esc).join(", ")}</p>` : "";
+    ? `<p class="hint">Часть источников не ответила: ${errs.map(esc).join(", ")}</p>` : "";
   sparkline($("#news-spark"), data.articles.slice(0, 24).map((a) => a.score),
             getComputedStyle(document.documentElement)
               .getPropertyValue("--cyan").trim() || "#4fd8e8");
   list.innerHTML = "";
   if (!data.articles.length) {
-    list.innerHTML = "<p class='hint'>Лента пуста.</p>";
+    list.innerHTML = `<div class="news-empty">
+      <p>${newsSaved ? "В закладках пока пусто — сохраняйте новости кнопкой «В закладки»."
+                     : newsQ ? `По запросу «${esc(newsQ)}» ничего не нашлось.`
+                             : "Лента пока пуста — источники ещё не ответили."}</p>
+      <button class="btn small" id="news-empty-refresh">Обновить ленту</button></div>`;
+    $("#news-empty-refresh")?.addEventListener("click", refreshNews);
     return;
   }
-  const maxScore = Math.max(...data.articles.map((a) => Math.abs(a.score)), 0.001);
   for (const a of data.articles) {
     const card = document.createElement("div");
-    card.className = "news-card";
+    card.className = "news-card" + (a.feedback ? ` fb-${a.feedback}` : "");
     const srcs = (a.sources || [a.source])
       .map((s) => `<span class="tag src">${esc(s)}</span>`).join("");
-    const chips = a.why.map((w) =>
-      `<span class="why-chip ${w.contrib < 0 ? "neg" : ""}" title="${w.feature}: ${w.contrib}">
-         ${w.label} ${w.contrib > 0 ? "+" : ""}${w.contrib}</span>`).join("");
+    const mins = readMinutes(a);
+    const whyItems = (a.why || [])
+      .map((w) => `<li>${esc(whyPhrase(w))}</li>`).join("");
+    const whyHtml = whyItems
+      ? `<details class="news-details"><summary>Почему эта новость выше в ленте</summary>
+           <ul class="why-list">${whyItems}</ul>
+           <div class="hint">оценка ${a.score} · подробности на вкладке «Адаптация»</div>
+         </details>` : "";
     const variants = (a.variants || []).map((v) =>
       `<div>· <a href="${v.link}" target="_blank" rel="noopener">${esc(v.source)}</a>: ${esc(v.title.slice(0, 80))}</div>`).join("");
+    const summary = a.summary || "";
+    const clamped = summary.length > 220;
     card.innerHTML = `
       <div class="news-meta">
+        <span class="src-avatar" title="${esc(a.source)}">${avatarLetter(a.source)}</span>
         ${srcs}
-        ${a.dups ? `<span class="tag dup">×${a.dups + 1}</span>` : ""}
-        <span class="tag">${a.topic}</span>
-        <span>${ageStr(a.published)}</span>
-        <span>score ${a.score}</span>
+        ${a.dups ? `<span class="tag dup" title="Та же новость у других источников">ещё у ${a.dups} источников</span>` : ""}
+        <span class="tag">${esc(a.topic)}</span>
+        <span>${ageStr(a.published)}${mins ? ` · ~${mins} мин` : ""}</span>
       </div>
       <div class="news-title"><a href="${a.link}" target="_blank" rel="noopener">${esc(a.title)}</a></div>
-      ${a.summary ? `<p class="news-summary">${esc(a.summary)}</p>` : ""}
-      ${chips ? `<div class="news-why">почему высоко: ${chips}</div>` : ""}
-      ${variants ? `<div class="variants">ещё у источников:${variants}</div>` : ""}
+      ${summary ? `<p class="news-summary${clamped ? " clamp" : ""}">${esc(summary)}</p>` : ""}
+      ${clamped ? `<button class="sum-toggle" data-act="more">ещё</button>` : ""}
+      ${whyHtml}
+      ${variants ? `<div class="variants">та же новость у других источников:${variants}</div>` : ""}
       <div class="llm-summary hidden" id="sum-${a.id}"></div>
       <div class="news-actions">
-        <button class="btn small" data-act="like">👍</button>
-        <button class="btn small" data-act="dislike">👎</button>
-        <button class="btn small" data-act="read">✓ прочитано</button>
-        <button class="btn small ${a.saved ? "saved-on" : ""}" data-act="save">${a.saved ? "★ в закладках" : "☆ позже"}</button>
-        <button class="btn small" data-act="summary">резюме</button>
-        <button class="btn small danger" data-act="hide">скрыть</button>
-        <span class="news-feedback-mark">${a.feedback ? "оценено: " + a.feedback : ""}</span>
-      </div>
-      <div class="score-bar"><div class="score-fill" style="width:${Math.round(50 + (a.score / (2 * maxScore)) * 100) / 2}%"></div></div>`;
+        <button class="act act-like ${a.feedback === "like" ? "on" : ""}" data-act="like"
+                title="Больше таких новостей">👍 Нравится</button>
+        <button class="act act-dislike ${a.feedback === "dislike" ? "on" : ""}" data-act="dislike"
+                title="Меньше таких новостей">👎 Не нравится</button>
+        <button class="act ${a.feedback === "read" ? "on" : ""}" data-act="read"
+                title="Отметить прочитанной">✓ Прочитано</button>
+        <button class="act ${a.saved ? "on saved" : ""}" data-act="save"
+                title="Сохранить и вернуться позже">🔖 ${a.saved ? "В закладках" : "В закладки"}</button>
+        <button class="act" data-act="summary"
+                title="Короткое резюме статьи">✎ Кратко</button>
+        <button class="act act-hide" data-act="hide"
+                title="Больше не показывать такое">✕ Скрыть</button>
+        <span class="news-feedback-mark">${a.feedback === "like" ? "вам нравится"
+          : a.feedback === "dislike" ? "не нравится" : a.feedback === "read" ? "прочитано" : ""}</span>
+      </div>`;
     card.querySelectorAll("[data-act]").forEach((b) =>
       b.addEventListener("click", async () => {
         const act = b.dataset.act;
+        if (act === "more") {
+          const p = card.querySelector(".news-summary");
+          const open = p.classList.toggle("open");
+          b.textContent = open ? "свернуть" : "ещё";
+          return;
+        }
         if (act === "summary") {
           const box = $("#sum-" + a.id);
           box.classList.remove("hidden");
           box.textContent = "…";
-          const r = await post(`api/news/${a.id}/summary`);
-          box.textContent = r.summary + (r.offline ? "  (офлайн)" : "");
+          try {
+            const r = await post(`api/news/${a.id}/summary`);
+            box.textContent = r.summary + (r.offline ? "  (офлайн-резюме)" : "");
+          } catch (e) { box.textContent = "Не удалось: " + e.message; }
           return;
         }
         if (act === "save") {
           await post(`api/news/${a.id}/save`);
+          newsStatus(a.saved ? "Убрано из закладок" : "Сохранено — найдёте по кнопке ★");
           loadNews();
           return;
         }
         // фидбек распространяется на всю дубль-группу
         await post(`api/news/${a.id}/feedback`,
                    { action: act, ids: a.ids });
+        newsStatus(FEEDBACK_WORDS[act] || "Принято");
         loadNews();
       }));
     list.appendChild(card);
   }
 }
+const FEEDBACK_WORDS = {
+  like: "👍 Учтено — таких новостей будет больше",
+  dislike: "👎 Учтено — таких новостей будет меньше",
+  read: "✓ Отмечено как прочитанное",
+  hide: "Новость скрыта",
+};
 
 let newsTimer = null;
 $("#news-q").addEventListener("input", (e) => {
@@ -180,11 +261,16 @@ $("#news-saved").addEventListener("click", () => {
   $("#news-saved").classList.toggle("toggled", newsSaved);
   loadNews();
 });
-$("#refresh-news").addEventListener("click", async () => {
-  $("#news-list").innerHTML = "<p class='hint'>Обновление лент…</p>";
-  await post("api/news/refresh");
+async function refreshNews() {
+  $("#news-list").innerHTML = "<p class='hint'>Обновление ленты…</p>";
+  try {
+    await post("api/news/refresh");
+  } catch (e) {
+    newsStatus("Не удалось обновить: " + e.message);
+  }
   loadNews();
-});
+}
+$("#refresh-news").addEventListener("click", refreshNews);
 
 /* ==================== ДЕНЬ / ТАЙМЛАЙН ==================== */
 let tlWindow = null;   // [t0, t1] окна таймлайна для now-line

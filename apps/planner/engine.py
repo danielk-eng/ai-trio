@@ -511,10 +511,17 @@ class PlannerEngine:
         now = time.time()
         for a in articles:
             topic = detect_topic(a.title, a.summary, *a.categories)
+            # Upsert: обновляем текст/ссылку/дату, но сохраняем
+            # пользовательское состояние (hidden/saved/feedback).
             self._conn.execute(
-                "INSERT OR IGNORE INTO articles(guid, source, title, link, "
+                "INSERT INTO articles(guid, source, title, link, "
                 "summary, topic, published, fetched_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(guid) DO UPDATE SET "
+                "source=excluded.source, title=excluded.title, "
+                "link=excluded.link, summary=excluded.summary, "
+                "topic=excluded.topic, published=excluded.published, "
+                "fetched_at=excluded.fetched_at",
                 (a.guid, a.source, a.title, a.link, a.summary, topic,
                  a.published, now))
         self._conn.execute(
@@ -581,7 +588,8 @@ class PlannerEngine:
                 "id": r["id"], "ids": [r["id"]],
                 "title": r["title"], "link": r["link"],
                 "source": r["source"], "topic": r["topic"],
-                "summary": r["summary"], "published": r["published"],
+                "summary": feeds.truncate_text(r["summary"] or ""),
+                "published": r["published"],
                 "feedback": r["feedback"], "saved": bool(r["saved"]),
                 "score": round(mean + bonus, 3), "mean": round(mean, 3),
                 "bonus": round(bonus, 3), "why": why,

@@ -45,6 +45,33 @@ def strip_html(text: str) -> str:
     return _WS_RE.sub(" ", _TAG_RE.sub(" ", html.unescape(text or ""))).strip()
 
 
+SUMMARY_MAX = 600
+
+
+_READMORE_RE = re.compile(
+    r"[\s.…]*(читать далее|read more|continue reading|подробнее)\s*$",
+    re.IGNORECASE)
+
+
+def truncate_text(text: str, max_len: int = SUMMARY_MAX) -> str:
+    """Обрезает текст до max_len, никогда не разрывая слово:
+    сначала ищет границу предложения, затем — последний пробел."""
+    text = _WS_RE.sub(" ", text or "").strip()
+    no_more = _READMORE_RE.sub("", text)
+    if no_more != text:
+        text = no_more.rstrip(" .…")
+    if len(text) <= max_len:
+        return text
+    window = text[:max_len]
+    for m in reversed(list(re.finditer(r"[.!?…](?=\s|$)", window))):
+        if m.end() >= max_len * 0.6:
+            return window[:m.end()].rstrip()
+    sp = window.rfind(" ")
+    if sp > 0:
+        return window[:sp].rstrip(" ,;:—–-") + "…"
+    return window.rstrip() + "…"
+
+
 def parse_date(raw: str | None) -> float | None:
     """pubDate (RFC 822), ISO 8601 или dc:date → unix ts."""
     if not raw:
@@ -94,7 +121,7 @@ def _rss_items(root: ET.Element, source: str) -> list[Article]:
             continue
         arts.append(Article(
             guid=f"{src}|{guid}", source=src, title=title, link=link,
-            summary=strip_html(summary)[:600],
+            summary=truncate_text(strip_html(summary)),
             published=published or time.time(),
             categories=_item_categories(item)))
     return arts
@@ -118,7 +145,7 @@ def _atom_entries(root: ET.Element, source: str) -> list[Article]:
             continue
         arts.append(Article(
             guid=f"{source}|{guid}", source=source, title=title, link=link,
-            summary=strip_html(summary)[:600],
+            summary=truncate_text(strip_html(summary)),
             published=published or time.time(),
             categories=_item_categories(entry)))
     return arts

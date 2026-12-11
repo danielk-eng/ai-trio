@@ -35,16 +35,18 @@
 
       <!-- Новости (голубой) -->
       <div class="col col-news">
-        <div class="col-head"><h2>Новости</h2><span class="col-tag mono">FEED·LINUCB</span></div>
+        <div class="col-head"><h2>Новости</h2><span class="col-tag mono">ЛЕНТА</span></div>
         <div class="col-tools">
-          <input type="text" id="news-q" placeholder="поиск по кэшу…">
-          <button class="btn small" id="news-saved" title="Прочитать позже">★</button>
-          <button class="btn small" id="refresh-news" title="Обновить ленты">↻</button>
+          <input type="text" id="news-q" placeholder="поиск по новостям…">
+          <button class="btn small" id="news-saved" title="Показать сохранённые">★ Сохранённые</button>
+          <button class="btn small" id="refresh-news" title="Обновить ленту">↻ Обновить</button>
         </div>
+        <div id="news-status" class="news-status hidden"></div>
         <div class="spark-wrap">
           <svg id="news-spark" class="spark" preserveAspectRatio="none"></svg>
-          <div class="spark-label">score топ-статей ленты</div>
+          <div class="spark-label">оценки топ-статей ленты</div>
         </div>
+        <p class="hint" style="margin:0 0 8px">Лента подстраивается под ваши оценки — ставьте «Нравится»/«Не нравится».</p>
         <div id="demo-notice" class="notice hidden">
           RSS-источники недоступны — показан демо-набор новостей.
         </div>
