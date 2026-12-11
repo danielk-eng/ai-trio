@@ -1,4 +1,6 @@
-/* Живая комната — фронтенд без сборки. */
+/* Живая комната — фронтенд без сборки.
+   Современный мессенджер + голосовой режим (Web Speech API)
+   + эволюционирующий профиль собеседника. */
 
 const $ = (sel) => document.querySelector(sel);
 const api = {
@@ -15,7 +17,14 @@ const api = {
   }).then((r) => r.json()),
 };
 
-const state = { traitLabels: {}, sending: false };
+const state = {
+  traitLabels: {},
+  sending: false,
+  personaInitial: "?",
+  tts: localStorage.getItem("tts") === "1",
+  handsFree: false,
+  listening: false,
+};
 
 /* ---------- Тема ---------- */
 $("#theme-toggle").addEventListener("click", () => {
@@ -39,6 +48,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
     if (btn.dataset.tab === "adaptation") loadAdaptation();
     if (btn.dataset.tab === "persona") { loadPersona(); loadGallery(); }
     if (btn.dataset.tab === "usercard") loadUserCard();
+    if (btn.dataset.tab === "profile") loadProfile();
   });
 });
 
@@ -58,32 +68,70 @@ const KIND_LABELS = {
   milestone: "веха отношений", night: "утренний итог", sleepy: "сонная реплика",
 };
 
+/* ---------- Скролл: автоскролл только у нижнего края ---------- */
+let stickBottom = true;
+function scrollState() {
+  const el = $("#chat-scroll");
+  stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+  $("#scroll-down").classList.toggle("hidden", stickBottom);
+}
+function maybeScroll() {
+  const el = $("#chat-scroll");
+  if (stickBottom) el.scrollTop = el.scrollHeight;
+  scrollState();
+}
+$("#chat-scroll").addEventListener("scroll", scrollState);
+$("#scroll-down").addEventListener("click", () => {
+  stickBottom = true;
+  $("#chat-scroll").scrollTop = $("#chat-scroll").scrollHeight;
+  scrollState();
+});
+
+/* ---------- Сообщения ---------- */
 function addMessage(role, text, ts, opts = {}) {
   const feed = $("#chat-feed");
   const div = document.createElement("div");
   div.className = "msg " + role;
-  if (opts.kind && KIND_LABELS[opts.kind]) {
-    const k = document.createElement("span");
-    k.className = "msg-kind";
-    k.textContent = "· " + KIND_LABELS[opts.kind] + " ·";
-    div.appendChild(k);
-  }
-  const content = document.createElement("span");
-  content.className = "msg-text";
+
+  const avatar = document.createElement("div");
+  avatar.className = "msg-avatar";
+  avatar.textContent = role === "character" ? state.personaInitial : "Вы";
+
+  const body = document.createElement("div");
+  body.className = "msg-body";
+
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble";
   if (role === "character" && opts.mood) {
     const mark = document.createElement("span");
     mark.className = "mood-mark " + opts.mood;
-    content.appendChild(mark);
+    bubble.appendChild(mark);
   }
-  content.appendChild(document.createTextNode(text));
-  div.appendChild(content);
+  const content = document.createElement("span");
+  content.className = "msg-content";
+  content.textContent = text;
+  bubble.appendChild(content);
+
+  const meta = document.createElement("div");
+  meta.className = "msg-meta";
+  if (opts.kind && KIND_LABELS[opts.kind]) {
+    const k = document.createElement("span");
+    k.className = "msg-kind";
+    k.textContent = KIND_LABELS[opts.kind];
+    meta.appendChild(k);
+  }
   const time = document.createElement("span");
   time.className = "msg-time";
   time.textContent = fmtTime(ts || Date.now() / 1000);
-  div.appendChild(time);
+  meta.appendChild(time);
+
+  body.appendChild(bubble);
+  body.appendChild(meta);
+  div.appendChild(avatar);
+  div.appendChild(body);
   feed.appendChild(div);
-  feed.scrollTop = feed.scrollHeight;
-  return div;
+  maybeScroll();
+  return { div, bubble, content };
 }
 
 function setTyping(on) {
@@ -94,18 +142,18 @@ function setTyping(on) {
 let lastSleeping = false;
 const statusClass = () => (lastSleeping ? " sleeping" : "");
 
-/* ---------- Освещение сцены: время суток + настроение ---------- */
+/* ---------- Освещение сцены ---------- */
 function paintScene(emotion, sleeping) {
   const h = new Date().getHours();
   const timeGlow =
-    h >= 6 && h < 12 ? "rgba(232, 163, 77, .42)" :    // тёплое утро
-    h >= 12 && h < 18 ? "rgba(120, 140, 220, .26)" :  // день
-    h >= 18 && h < 23 ? "rgba(190, 110, 140, .30)" :  // вечер
-    "rgba(58, 74, 150, .30)";                        // холодная ночь
+    h >= 6 && h < 12 ? "rgba(232, 163, 77, .42)" :
+    h >= 12 && h < 18 ? "rgba(120, 140, 220, .26)" :
+    h >= 18 && h < 23 ? "rgba(190, 110, 140, .30)" :
+    "rgba(58, 74, 150, .30)";
   const v = emotion ? emotion.valence : 0;
   const moodGlow =
-    v > 0.35 ? "rgba(232, 120, 150, .45)" :   // розовое свечение радости
-    v < -0.25 ? "rgba(105, 110, 122, .38)" :  // серое при грусти
+    v > 0.35 ? "rgba(232, 120, 150, .45)" :
+    v < -0.25 ? "rgba(105, 110, 122, .38)" :
     timeGlow;
   const scene = $("#scene");
   scene.style.setProperty("--glow-a", sleeping ? "rgba(58, 74, 150, .35)" : moodGlow);
@@ -117,7 +165,8 @@ function renderState(s) {
   lastSleeping = !!s.sleeping;
   $("#persona-name").textContent = s.persona.name;
   $("#persona-activity").textContent = "Сейчас: " + s.activity.label;
-  $("#avatar").textContent = s.persona.name.charAt(0).toUpperCase();
+  state.personaInitial = s.persona.name.charAt(0).toUpperCase();
+  $("#avatar").textContent = state.personaInitial;
   $("#emotion-label").textContent = s.emotion.label;
   $("#mood-fill").style.left =
     Math.round(((s.emotion.valence + 1) / 2) * 100) + "%";
@@ -149,11 +198,217 @@ async function loadHistory() {
   $("#chat-feed").innerHTML = "";
   for (const m of messages)
     addMessage(m.role, m.text, m.ts, { kind: m.kind, mood: m.mood });
+  stickBottom = true;
+  $("#chat-scroll").scrollTop = $("#chat-scroll").scrollHeight;
+  scrollState();
 }
+
+/* ---------- Озвучка (speechSynthesis) ---------- */
+let speaking = 0;
+let hfTimer = null;
+
+function pickVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = speechSynthesis.getVoices();
+  const saved = localStorage.getItem("tts_voice");
+  if (saved) {
+    const v = voices.find((x) => (x.voiceURI || x.name) === saved);
+    if (v) return v;
+  }
+  return voices.find((x) => x.lang && x.lang.toLowerCase().startsWith("ru"))
+      || null;
+}
+function speechRate() {
+  return parseFloat(localStorage.getItem("tts_rate") || "1") || 1;
+}
+
+function speakText(text) {
+  if (!state.tts || !("speechSynthesis" in window) || !text) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ru-RU";
+  const v = pickVoice();
+  if (v) u.voice = v;
+  u.rate = speechRate();
+  speaking++;
+  u.onend = () => { speaking--; maybeHandsFreeListen(); };
+  u.onerror = () => { speaking--; maybeHandsFreeListen(); };
+  speechSynthesis.speak(u);
+}
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  speaking = 0;
+}
+
+/* После окончания озвучки в hands-free — снова слушаем. */
+function maybeHandsFreeListen() {
+  if (!state.handsFree || !state.tts || state.sending || state.listening)
+    return;
+  if (hfTimer) return;
+  hfTimer = setTimeout(() => {
+    hfTimer = null;
+    if (state.handsFree && !state.sending && !state.listening)
+      startListening();
+  }, 700);
+}
+
+/* ---------- Голосовой ввод (Web Speech API) ---------- */
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+let recFinal = "";
+let recAbort = false;
+
+if (!SpeechRec) {
+  $("#mic-btn").style.display = "none";
+  $("#hf-btn").style.display = "none";
+}
+
+function startListening() {
+  if (!SpeechRec || state.listening || state.sending) return;
+  if (!rec) {
+    rec = new SpeechRec();
+    rec.lang = "ru-RU";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (ev) => {
+      let interim = "";
+      for (const res of ev.results) {
+        const t = res[0].transcript;
+        if (res.isFinal) recFinal = t;
+        else interim += t;
+      }
+      const shown = (recFinal + " " + interim).trim();
+      $("#chat-text").value = shown;
+    };
+    rec.onend = () => {
+      state.listening = false;
+      $("#mic-btn").classList.remove("recording");
+      $("#rec-hint").classList.add("hidden");
+      const text = (recFinal || $("#chat-text").value).trim();
+      recFinal = "";
+      if (text && !recAbort) {
+        $("#chat-text").value = "";
+        sendMessage(text);
+      }
+      recAbort = false;
+      if (state.handsFree && !state.sending)
+        maybeHandsFreeListen();
+    };
+    rec.onerror = (ev) => {
+      const fatal = ["not-allowed", "service-not-allowed"].includes(ev.error);
+      if (fatal) {
+        state.handsFree = false;
+        $("#hf-btn").classList.remove("on");
+        $("#rec-hint").textContent =
+          "Нет доступа к микрофону — разрешите его в браузере";
+        $("#rec-hint").classList.remove("hidden");
+        setTimeout(() => $("#rec-hint").classList.add("hidden"), 4000);
+      }
+      // no-speech / aborted — onend всё равно вызовется и перезапустит hf
+    };
+  }
+  try {
+    rec.start();
+    state.listening = true;
+    recAbort = false;
+    $("#mic-btn").classList.add("recording");
+    $("#rec-hint").textContent = "Слушаю… говорите";
+    $("#rec-hint").classList.remove("hidden");
+    $("#chat-text").focus();
+  } catch (e) { /* уже запущен */ }
+}
+
+function stopListening(userInitiated) {
+  if (!rec || !state.listening) return;
+  recAbort = !!userInitiated;
+  try { rec.stop(); } catch (e) { /* ignore */ }
+}
+
+$("#mic-btn").addEventListener("click", () => {
+  if (state.listening) stopListening(true);
+  else startListening();
+});
+
+/* ---------- Переключатели озвучки / hands-free ---------- */
+function renderVoiceButtons() {
+  $("#tts-btn").classList.toggle("on", state.tts);
+  $("#hf-btn").classList.toggle("on", state.handsFree);
+}
+$("#tts-btn").addEventListener("click", () => {
+  state.tts = !state.tts;
+  localStorage.setItem("tts", state.tts ? "1" : "0");
+  if (!state.tts) {
+    stopSpeaking();
+    if (state.handsFree) {
+      state.handsFree = false;
+      stopListening(true);
+    }
+  }
+  renderVoiceButtons();
+});
+$("#hf-btn").addEventListener("click", () => {
+  state.handsFree = !state.handsFree;
+  if (state.handsFree && !state.tts) {
+    state.tts = true;
+    localStorage.setItem("tts", "1");
+  }
+  if (!state.handsFree) {
+    stopListening(true);
+    if (hfTimer) { clearTimeout(hfTimer); hfTimer = null; }
+  } else if (!state.sending) {
+    startListening();
+  }
+  renderVoiceButtons();
+});
+renderVoiceButtons();
+
+/* Выбор голоса и скорость — на вкладке «Персонаж» */
+function populateVoices() {
+  const sel = $("#voice-select");
+  if (!("speechSynthesis" in window)) {
+    sel.innerHTML = "<option>Web Speech API недоступен</option>";
+    sel.disabled = true;
+    return;
+  }
+  const voices = speechSynthesis.getVoices().filter((v) =>
+    v.lang && v.lang.toLowerCase().startsWith("ru"));
+  const all = voices.length ? voices : speechSynthesis.getVoices();
+  sel.innerHTML = "";
+  for (const v of all) {
+    const o = document.createElement("option");
+    o.value = v.voiceURI || v.name;
+    o.textContent = `${v.name} (${v.lang})`;
+    sel.appendChild(o);
+  }
+  const saved = localStorage.getItem("tts_voice");
+  if (saved) sel.value = saved;
+  if (!sel.value && voices.length) sel.selectedIndex = 0;
+}
+if ("speechSynthesis" in window) {
+  populateVoices();
+  speechSynthesis.onvoiceschanged = populateVoices;
+}
+$("#voice-select").addEventListener("change", (e) => {
+  localStorage.setItem("tts_voice", e.target.value);
+});
+$("#voice-rate").value = localStorage.getItem("tts_rate") || "1";
+$("#voice-rate-val").textContent =
+  parseFloat($("#voice-rate").value).toFixed(1) + "×";
+$("#voice-rate").addEventListener("input", (e) => {
+  localStorage.setItem("tts_rate", e.target.value);
+  $("#voice-rate-val").textContent =
+    parseFloat(e.target.value).toFixed(1) + "×";
+});
+
+/* ---------- Отправка сообщения ---------- */
+let turnSpoken = 0;
 
 async function sendMessage(text) {
   if (state.sending) return;
   state.sending = true;
+  turnSpoken = 0;
+  stopSpeaking();
+  stopListening(true);
   $("#send-btn").disabled = true;
   addMessage("user", text);
   setTyping(true);
@@ -192,38 +447,48 @@ async function sendMessage(text) {
         const data = JSON.parse(line.slice(5));
         if (data.type === "delta") {
           acc += data.text;
-          preview.querySelector(".msg-text").textContent = acc;
-          $("#chat-feed").scrollTop = $("#chat-feed").scrollHeight;
+          preview.content.textContent = acc;
+          maybeScroll();
         } else if (data.type === "typing") {
           setTyping(true);
         } else if (data.type === "bubble") {
-          // новый финальный бабл; первый заменяет превью из дельт
+          // финальный бабл; первый заменяет превью из дельт
           if (preview) {
-            preview.querySelector(".msg-text").textContent = data.text;
+            preview.content.textContent = data.text;
             preview = null;
           } else {
             addMessage("character", data.text);
           }
           setTyping(false);
+          if (data.index >= turnSpoken) {
+            turnSpoken = data.index + 1;
+            speakText(data.text);
+          }
         } else if (data.type === "done") {
           if (preview) {
-            preview.querySelector(".msg-text").textContent =
-              data.reply || acc;
+            preview.content.textContent = data.reply || acc;
             preview = null;
           }
           setTyping(false);
+          // баблы, которые не озвучились потоком (например, sleepy-путь)
+          const bubbles = data.bubbles || [];
+          for (let i = turnSpoken; i < bubbles.length; i++)
+            speakText(bubbles[i]);
+          if (!bubbles.length && data.reply && !turnSpoken)
+            speakText(data.reply);
           if (data.reflection)
             addMessage("character", "Заметка про себя: " + data.reflection);
           $("#emotion-label").textContent = data.emotion.label;
           $("#mood-fill").style.left =
             Math.round(((data.emotion.valence + 1) / 2) * 100) + "%";
           paintScene(data.emotion, false);
+          loadProfile();           // профиль мог пополниться
         }
       }
     }
   } catch (e) {
     if (preview)
-      preview.querySelector(".msg-text").textContent =
+      preview.content.textContent =
         (e && e.userText && e.message) ||
         "Не удалось получить ответ. Попробуй ещё раз.";
   }
@@ -232,6 +497,7 @@ async function sendMessage(text) {
   $("#send-btn").disabled = false;
   $("#chat-text").focus();
   refreshState();
+  maybeHandsFreeListen();
 }
 
 $("#chat-form").addEventListener("submit", (e) => {
@@ -241,6 +507,116 @@ $("#chat-form").addEventListener("submit", (e) => {
   if (!text) return;
   input.value = "";
   sendMessage(text);
+});
+
+/* ---------- Профиль собеседника ---------- */
+function profileChips(style, messages) {
+  const chips = [];
+  if (!style) return chips;
+  if (style.short_rate > 0.55) chips.push("пишет коротко");
+  if (style.chars > 0 && style.chars < 60 && messages >= 5)
+    chips.push("лаконичен");
+  if (style.chars > 220) chips.push("пишет развёрнуто");
+  if (style.emoji_rate > 0.4) chips.push("любит эмодзи");
+  if (style.emoji_rate < 0.08 && messages >= 5)
+    chips.push("без эмодзи");
+  if (style.laughter_rate > 0.2) chips.push("шутит");
+  if (style.question_rate > 0.5) chips.push("много вопросов");
+  if (style.vy_rate > 0.25 && style.vy_rate > style.ty_rate)
+    chips.push("на «вы»");
+  else if (style.ty_rate > 0.35) chips.push("на «ты»");
+  return chips;
+}
+
+async function loadProfile() {
+  try {
+    const { profile: prof, summary } = await api.get("api/profile");
+    const box = $("#profile-learned");
+    box.innerHTML = "";
+    if (!summary.messages) {
+      box.innerHTML = '<p class="hint">Пока пусто — пообщайтесь ' +
+        "немного, и профиль начнёт заполняться.</p>";
+    } else {
+      const stat = document.createElement("div");
+      stat.className = "profile-stat";
+      stat.textContent =
+        `Проанализировано сообщений: ${summary.messages}` +
+        (summary.first_seen ? ` · с ${fmtDateTime(summary.first_seen)}` : "");
+      box.appendChild(stat);
+
+      if (summary.topics.length) {
+        const h = document.createElement("div");
+        h.className = "profile-stat";
+        h.textContent = "Любимые темы:";
+        h.style.marginTop = "8px";
+        box.appendChild(h);
+        const list = document.createElement("div");
+        list.className = "profile-topics";
+        for (const t of summary.topics) {
+          const row = document.createElement("div");
+          row.className = "profile-topic";
+          row.innerHTML =
+            `<span class="topic-name">${t.topic}</span>` +
+            `<span class="topic-bar"><div style="width:${Math.round(t.confidence * 100)}%"></div></span>` +
+            `<span class="topic-conf">${t.count}×</span>`;
+          list.appendChild(row);
+        }
+        box.appendChild(list);
+      }
+
+      const chips = profileChips(summary.style, summary.messages);
+      if (chips.length) {
+        const h = document.createElement("div");
+        h.className = "profile-stat";
+        h.textContent = "Стиль переписки:";
+        h.style.marginTop = "8px";
+        box.appendChild(h);
+        const wrap = document.createElement("div");
+        wrap.className = "profile-chips";
+        for (const c of chips) {
+          const chip = document.createElement("span");
+          chip.className = "profile-chip";
+          chip.textContent = c;
+          wrap.appendChild(chip);
+        }
+        box.appendChild(wrap);
+      }
+
+      if (summary.active_hours.length) {
+        const h = document.createElement("div");
+        h.className = "profile-stat profile-hours";
+        h.style.marginTop = "8px";
+        h.textContent = "Активнее всего: " +
+          summary.active_hours
+            .map((a) => `${String(a.hour).padStart(2, "0")}:00 (${a.count})`)
+            .join(", ");
+        box.appendChild(h);
+      }
+    }
+    // ручная часть
+    $("#pf-topics").value = (prof.manual.topics || []).join("\n");
+    $("#pf-style").value = prof.manual.style_hint || "";
+    $("#pf-notes").value = prof.manual.notes || "";
+  } catch (e) { /* ignore */ }
+}
+
+$("#save-profile").addEventListener("click", async () => {
+  const r = await api.put("api/profile", {
+    topics: $("#pf-topics").value.split("\n").map((s) => s.trim())
+      .filter(Boolean),
+    style_hint: $("#pf-style").value,
+    notes: $("#pf-notes").value,
+  });
+  const note = $("#profile-saved");
+  note.classList.remove("hidden");
+  setTimeout(() => note.classList.add("hidden"), 2000);
+});
+
+$("#reset-profile").addEventListener("click", async () => {
+  if (!confirm("Сбросить выученную статистику профиля? " +
+               "Ручные правки сохранятся.")) return;
+  await api.post("api/profile/reset-learned");
+  loadProfile();
 });
 
 /* ---------- Память ---------- */
@@ -405,7 +781,12 @@ const PARAM_LABELS = {
   emotional_reactivity: "Эмоциональная реактивность",
   verbosity: "Развёрнутость ответов",
   initiative: "Инициативность",
+  "style:brevity": "Стиль: краткость ответов",
+  "style:emoji": "Стиль: эмодзи",
+  "style:humor": "Стиль: юмор",
 };
+const signalName = (name) =>
+  name.startsWith("topic:") ? "Тема: " + name.slice(6) : (PARAM_LABELS[name] || name);
 
 async function loadAdaptation() {
   const data = await api.get("api/adaptation");
@@ -448,10 +829,12 @@ async function loadAdaptation() {
   for (const e of data.journal) {
     const div = document.createElement("div");
     div.className = "journal-item";
+    const oldV = e.old_value === null || e.old_value === undefined
+      ? "—" : Number(e.old_value).toFixed(2);
     div.innerHTML =
       `<span class="j-signal">${fmtDateTime(e.ts)} · ${e.signal}</span><br>` +
-      `<span>${PARAM_LABELS[e.name] || e.name}: ` +
-      `<span class="j-val">${e.old_value === null ? "—" : e.old_value.toFixed(2)} → ${e.new_value.toFixed(2)}</span></span>`;
+      `<span>${signalName(e.name)}: ` +
+      `<span class="j-val">${oldV} → ${Number(e.new_value).toFixed(2)}</span></span>`;
     j.appendChild(div);
   }
 }
@@ -493,6 +876,7 @@ $("#import-file").addEventListener("change", async (e) => {
     }
     await refreshState();
     await loadHistory();
+    loadProfile();
     alert("Состояние восстановлено.");
   } catch (err) {
     alert("Файл не читается: " + err.message);
@@ -500,7 +884,7 @@ $("#import-file").addEventListener("change", async (e) => {
 });
 
 $("#reset-all").addEventListener("click", async () => {
-  if (!confirm("Полностью сбросить память, диалог и адаптацию?")) return;
+  if (!confirm("Полностью сбросить память, диалог, профиль и адаптацию?")) return;
   await api.post("api/reset");
   location.reload();
 });
@@ -509,6 +893,7 @@ $("#reset-all").addEventListener("click", async () => {
 (async () => {
   await refreshState();
   await loadHistory();
+  loadProfile();
   setInterval(refreshState, 15000);
   const tab = new URLSearchParams(location.search).get("tab");
   if (tab) document.querySelector(`.tab[data-tab="${tab}"]`)?.click();

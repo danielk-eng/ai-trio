@@ -34,6 +34,7 @@
 
     <nav class="tabs">
       <button class="tab active" data-tab="chat">Чат</button>
+      <button class="tab" data-tab="profile">Профиль</button>
       <button class="tab" data-tab="memory">Память</button>
       <button class="tab" data-tab="diary">Дневник</button>
       <button class="tab" data-tab="persona">Персонаж</button>
@@ -58,16 +59,58 @@
   <main>
     <!-- Чат -->
     <section id="tab-chat" class="page active">
-      <div class="chat-feed" id="chat-feed"></div>
-      <div class="typing hidden" id="typing">
-        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-        <span class="typing-text">печатает…</span>
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-feed" id="chat-feed"></div>
+        <div class="typing hidden" id="typing">
+          <div class="msg-avatar typing-avatar">…</div>
+          <div class="msg-bubble typing-bubble">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          </div>
+        </div>
       </div>
+      <button class="scroll-down hidden" id="scroll-down" title="Вниз">↓</button>
       <form class="chat-input" id="chat-form">
+        <button type="button" id="mic-btn" class="icon-btn mic"
+                title="Голосовой ввод">🎙</button>
         <input id="chat-text" type="text" autocomplete="off"
                placeholder="Напиши сообщение…" maxlength="4000">
-        <button type="submit" id="send-btn">Отправить</button>
+        <button type="button" id="tts-btn" class="icon-btn"
+                title="Озвучивать ответы">🔊</button>
+        <button type="button" id="hf-btn" class="icon-btn"
+                title="Режим hands-free: говорит и слушает">🎧</button>
+        <button type="submit" id="send-btn" class="send-btn">Отправить</button>
       </form>
+      <div class="rec-hint hidden" id="rec-hint">Слушаю… говорите</div>
+    </section>
+
+    <!-- Профиль собеседника -->
+    <section id="tab-profile" class="page">
+      <div class="page-head">
+        <h2>Профиль</h2>
+        <button class="btn danger" id="reset-profile">Сбросить выученное</button>
+      </div>
+      <p class="hint">Что персонаж накопил о тебе за время общения:
+      любимые темы, стиль переписки и часы активности. Ручные правки
+      хранятся отдельно и не затираются автоматикой.</p>
+
+      <h3>Что я о тебе узнала</h3>
+      <div id="profile-learned" class="profile-learned">
+        <p class="hint">Пока пусто — пообщайтесь немного, и профиль
+        начнёт заполняться.</p>
+      </div>
+
+      <h3>Мои правки</h3>
+      <div class="persona-form card-form">
+        <label>Любимые темы <span class="mini-hint">по одной на строку</span>
+          <textarea id="pf-topics" rows="3"></textarea></label>
+        <label>Стиль ответов
+          <input type="text" id="pf-style" maxlength="300"
+                 placeholder="например: отвечай коротко и с юмором"></label>
+        <label>Заметки
+          <textarea id="pf-notes" rows="2" maxlength="600"></textarea></label>
+        <button class="btn primary" id="save-profile">Сохранить</button>
+        <span id="profile-saved" class="saved-note hidden">Сохранено ✓</span>
+      </div>
     </section>
 
     <!-- Память -->
@@ -93,11 +136,23 @@
       <div class="diary-list" id="diary-list"></div>
     </section>
 
-    <!-- Персонаж + галерея -->
+    <!-- Персонаж + галерея + голос -->
     <section id="tab-persona" class="page">
       <div class="page-head"><h2>Персонаж</h2></div>
       <h3>Галерея</h3>
       <div class="gallery" id="gallery"></div>
+      <h3>Голос</h3>
+      <div class="persona-form">
+        <label>Голос озвучки
+          <select id="voice-select"></select></label>
+        <label>Скорость речи
+          <input type="range" id="voice-rate" min="0.5" max="1.6"
+                 step="0.1" value="1">
+          <span class="mini-hint" id="voice-rate-val">1.0×</span></label>
+        <p class="hint">Озвучка и голосовой ввод работают через Web Speech
+        API браузера — полноценно в Chromium (Chrome, Edge, Яндекс).
+        В Safari/Firefox часть функций может быть недоступна.</p>
+      </div>
       <h3>Настройки</h3>
       <div class="persona-form">
         <label>Имя
