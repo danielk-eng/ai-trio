@@ -164,6 +164,66 @@ class PlannerEngine:
         self._conn.commit()
 
     # ------------------------------------------------------------------
+    # Экспорт/импорт состояния (как в companion: весь слепок в JSON)
+    # ------------------------------------------------------------------
+
+    _STATE_TABLES = (
+        "articles", "feed_sources", "keywords", "events",
+        "habits", "habit_marks", "meta", "memory",
+        "adaptation_params", "adaptation_meta", "adaptation_log",
+    )
+
+    def export_state(self) -> dict[str, Any]:
+        """Всё состояние приложения: построчный дамп таблиц в JSON."""
+        tables: dict[str, list[dict]] = {}
+        for t in self._STATE_TABLES:
+            try:
+                tables[t] = [dict(r) for r in self._conn.execute(
+                    f"SELECT * FROM {t}")]
+            except sqlite3.OperationalError:
+                continue        # таблицы ещё нет — пропускаем
+        return {"version": 1, "app": "planner",
+                "exported_at": time.time(), "tables": tables}
+
+    def import_state(self, data: dict[str, Any]) -> dict[str, int]:
+        """Восстановление из export_state(): таблицы перезаписываются."""
+        if not isinstance(data, dict):
+            raise ValueError("ожидается JSON-объект")
+        if data.get("version") != 1 or data.get("app") != "planner":
+            raise ValueError("это не экспорт planner версии 1")
+        tables = data.get("tables")
+        if not isinstance(tables, dict):
+            raise ValueError("нет раздела «tables»")
+        counts: dict[str, int] = {}
+        with self._conn:
+            for t, rows in tables.items():
+                if t not in self._STATE_TABLES or \
+                        not isinstance(rows, list):
+                    continue
+                cols = [r[1] for r in self._conn.execute(
+                    f"PRAGMA table_info({t})")]
+                if not cols:
+                    continue
+                self._conn.execute(f"DELETE FROM {t}")
+                ph = ",".join("?" * len(cols))
+                n = 0
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    self._conn.execute(
+                        f"INSERT INTO {t}({','.join(cols)}) "
+                        f"VALUES ({ph})",
+                        [row.get(c) for c in cols])
+                    n += 1
+                counts[t] = n
+        # Бандит и счётчики живут в памяти — перечитать из meta.
+        raw = self._meta_get("bandit")
+        self.bandit = LinUCB(BANDIT_FEATURES, alpha=0.4)
+        if raw:
+            self.bandit.load_state(json.loads(raw))
+        return counts
+
+    # ------------------------------------------------------------------
     # Демо-контент первого запуска
     # ------------------------------------------------------------------
 
