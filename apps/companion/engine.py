@@ -20,7 +20,7 @@ from core.memory import MemoryRecord, MemoryStream
 from core.persona import EmotionalState, PersonaCard
 from core.text import lexical_sentiment, is_female_name, genderize
 
-from . import life, presets
+from . import life, presets, profile
 
 DATA_DIR = Path(__file__).parent / "data"
 
@@ -30,12 +30,18 @@ ADAPTATION_DEFAULTS: dict[str, float] = {
     "emotional_reactivity": 1.0,    # сила эмоциональной реакции на сообщения
     "verbosity": 0.5,               # развёрнутость ответов
     "initiative": 0.4,              # склонность писать первым
+    "style:brevity": 0.5,           # 1 — короткие реплики, 0 — развёрнутые
+    "style:emoji": 0.5,             # склонность к эмодзи в ответах
+    "style:humor": 0.5,             # склонность к юмору в ответах
 }
 ADAPTATION_BOUNDS: dict[str, tuple[float, float]] = {
     "relationship_level": (0.0, 1.0),
     "emotional_reactivity": (0.5, 1.8),
     "verbosity": (0.1, 1.0),
     "initiative": (0.0, 1.0),
+    "style:brevity": (0.0, 1.0),
+    "style:emoji": (0.0, 1.0),
+    "style:humor": (0.0, 1.0),
 }
 
 _REFLECT_EVERY = 8      # рефлексия раз в K сообщений пользователя
@@ -178,6 +184,7 @@ class CompanionEngine:
         self._ticker: asyncio.Task | None = None
         self.persona = self._load_persona()
         self.emotion = self._load_emotion()
+        self._profile = self._load_profile()
         self._seed_demo()
 
     # ------------------------------------------------------------------
@@ -271,6 +278,90 @@ class CompanionEngine:
 
     def _save_emotion(self) -> None:
         self._meta_set("emotion", json.dumps(self.emotion.to_dict()))
+
+    # ------------------------------------------------------------------
+    # Профиль собеседника (long-term: темы, стиль, активность)
+    # ------------------------------------------------------------------
+
+    def _load_profile(self) -> dict[str, Any]:
+        raw = self._meta_get("user_profile")
+        if raw:
+            try:
+                return profile.normalize_profile(json.loads(raw))
+            except (ValueError, TypeError):
+                pass
+        return profile.empty_profile()
+
+    def save_profile(self) -> None:
+        self._meta_set("user_profile",
+                       json.dumps(self._profile, ensure_ascii=False))
+
+    def get_profile(self) -> dict[str, Any]:
+        """Полный профиль + компактная сводка для UI."""
+        return {"profile": self._profile,
+                "summary": profile.summary(self._profile)}
+
+    def save_manual_profile(self, manual: dict[str, Any]) -> dict[str, Any]:
+        """Ручная часть профиля (темы/стиль/заметки); валидация внутри."""
+        self._profile["manual"] = profile.validate_manual(manual)
+        self.save_profile()
+        return self.get_profile()
+
+    def reset_learned_profile(self) -> dict[str, Any]:
+        """Сброс выученной статистики; ручные правки сохраняются."""
+        manual = self._profile.get("manual", {})
+        self._profile = profile.empty_profile()
+        self._profile["manual"] = manual
+        self.save_profile()
+        return self.get_profile()
+
+    def _journal_signal(self, name: str, value: float,
+                        signal: str) -> None:
+        """Запись в журнал адаптации без отдельного параметра.
+
+        Для динамических сигналов вида ``topic:<слово>`` — темы не
+        являются весами, поэтому в adaptation_params они не создаются,
+        а фиксируются только в журнале.
+        """
+        self._conn.execute(
+            "INSERT INTO adaptation_log(ts, name, old_value, new_value, "
+            "signal) VALUES (?,?,?,?,?)",
+            (time.time(), name, None, value, signal))
+        self._conn.commit()
+
+    def _profile_learn(self, text: str) -> None:
+        """Накопление профиля по сообщению + сигналы topic:/style:."""
+        self._profile = profile.learn(self._profile, text)
+        topics = self._profile["learned"]["topics"]
+        for stem in profile.topic_stems(text, limit=2):
+            info = topics.get(stem)
+            count = info["count"] if info else 0
+            self._journal_signal(
+                f"topic:{stem}", float(count),
+                "тема в сообщении пользователя")
+        ad = self.adaptation
+
+        def _drift(param: str, target: float, step: float,
+                   signal: str) -> None:
+            cur = ad.get(param)
+            ad.set(param, cur + step * (target - cur), signal=signal)
+
+        _drift("style:brevity",
+               1.0 if len(text) < 40 else (0.0 if len(text) > 200
+                                           else 0.5),
+               0.05,
+               "стиль: " + ("короткое сообщение" if len(text) < 40
+                            else "длинное сообщение" if len(text) > 200
+                            else "среднее сообщение"))
+        _drift("style:emoji", 1.0 if profile.has_emoji(text) else 0.0,
+               0.06,
+               "стиль: сообщение " + ("с эмодзи" if profile.has_emoji(text)
+                                       else "без эмодзи"))
+        _drift("style:humor", 1.0 if profile.has_laughter(text) else 0.0,
+               0.05,
+               "стиль: сообщение " + ("с юмором" if profile.has_laughter(text)
+                                       else "без юмора"))
+        self.save_profile()
 
     # ------------------------------------------------------------------
     # Фоновая жизнь
@@ -758,6 +849,14 @@ class CompanionEngine:
             lines.append(f"- {c['notes']}")
         return lines
 
+    def _profile_prompt_lines(self) -> str:
+        """Любимые темы профиля в формате, который парсит офлайн-движок."""
+        topics = profile.effective_topics(self._profile)[:3]
+        if not topics:
+            return ""
+        return "\n".join(
+            f"- Любимая тема собеседника: {t}" for t in topics)
+
     def _mood_bucket(self) -> str:
         """Короткая метка настроения для бабла: pos / neg / calm."""
         v = self.emotion.valence
@@ -783,10 +882,23 @@ class CompanionEngine:
                        "отвечай кратко, 1-2 предложения"
                        if verbosity < 0.35 else
                        "отвечай в меру, 2-3 предложения")
+        # Выученный стиль собеседника тоже влияет на длину ответа.
+        brevity = self.adaptation.get("style:brevity")
+        if brevity > 0.7 and "кратко" not in length_hint:
+            length_hint = "отвечай кратко, 1-2 предложения"
+        elif brevity < 0.3 and "развёрнуто" not in length_hint:
+            length_hint = "отвечай развёрнуто, 3-5 предложений"
         mem_lines = "\n".join(f"- {m.text}" for m in memories) or "- пока пусто"
         card_lines = "\n".join(self._card_prompt_lines())
         if card_lines:
             mem_lines = card_lines + "\n" + mem_lines
+        prof_lines = self._profile_prompt_lines()
+        if prof_lines:
+            mem_lines = prof_lines + "\n" + mem_lines
+        style_dirs = profile.style_directives(self._profile)
+        style_block = ("\nСтиль общения (накопленный профиль):\n"
+                       + "\n".join(f"- {d}" for d in style_dirs) + "\n"
+                       if style_dirs else "")
         return (
             f"Ты — живой персонаж-собеседник, не ассистент.\n"
             f"Имя: {p.name}\n"
@@ -799,6 +911,7 @@ class CompanionEngine:
             f"Сейчас я: {activity['self']}.\n"
             f"Отношения с собеседником: {self._relationship_label()} "
             f"(уровень {self.adaptation.get('relationship_level'):.2f}).\n"
+            f"{style_block}"
             f"Воспоминания о собеседнике и прошлых разговорах:\n{mem_lines}\n"
             f"Правила: отвечай по-русски, живо, как человек в мессенджере; "
             f"{length_hint}; учитывай настроение и занятие; можешь "
@@ -820,6 +933,7 @@ class CompanionEngine:
         importance = 4 + int(abs(sentiment) * 3)
         self.memory.add(f"Пользователь: {text}", type="dialog",
                         importance=importance)
+        self._profile_learn(text)
 
         memories = self.memory.retrieve(text, k=_MEMORY_TOP_K)
         system = self.build_system_prompt(memories)
@@ -959,6 +1073,7 @@ class CompanionEngine:
             "persona": self.persona.to_dict(),
             "emotion": self.emotion.to_dict(),
             "user_card": self.user_card(),
+            "user_profile": self._profile,
             "memory": [
                 {"text": r.text, "type": r.type, "ts": r.ts,
                  "importance": r.importance, "pinned": r.pinned}
@@ -984,7 +1099,7 @@ class CompanionEngine:
             raise ValueError("неподдерживаемая версия экспорта")
         for key, typ in (("memory", list), ("messages", list),
                          ("diary", list), ("persona", dict),
-                         ("adaptation", dict)):
+                         ("adaptation", dict), ("user_profile", dict)):
             if key in data and not isinstance(data[key], typ):
                 raise ValueError(f"поле «{key}» имеет неверный тип")
         self.reset()
@@ -995,11 +1110,15 @@ class CompanionEngine:
                 data["emotion"], self.persona.baseline_valence,
                 self.persona.baseline_arousal)
             self._save_emotion()
+        counts: dict[str, int] = {}
         if isinstance(data.get("user_card"), dict):
             self._meta_set("user_card", json.dumps(
                 {**self._CARD_EMPTY, **data["user_card"]},
                 ensure_ascii=False))
-        counts: dict[str, int] = {}
+        if isinstance(data.get("user_profile"), dict):
+            self._profile = profile.normalize_profile(data["user_profile"])
+            self.save_profile()
+            counts["profile"] = 1
         for rec in data.get("memory", []):
             if not isinstance(rec, dict) or not isinstance(
                     rec.get("text"), str):
@@ -1080,5 +1199,6 @@ class CompanionEngine:
         self._meta_set("last_slot",
                        str(time.time() // life.HOUR * life.HOUR))
         self._meta_set("user_msg_count", "0")
+        self._profile = profile.empty_profile()
         # после сброса демо-контент не воскресает при следующем старте
         self._meta_set("demo_seed", "0")

@@ -175,6 +175,21 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             raise HTTPException(404, str(e)) from e
         return {"ok": True, "persona": card.to_dict()}
 
+    @app.get("/api/profile")
+    def profile_get() -> dict:
+        return engine.get_profile()
+
+    @app.put("/api/profile")
+    def profile_put(req: dict) -> dict:
+        try:
+            return engine.save_manual_profile(req)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/profile/reset-learned")
+    def profile_reset_learned() -> dict:
+        return engine.reset_learned_profile()
+
     @app.get("/api/export")
     def export() -> dict:
         return engine.export_state()
