@@ -135,9 +135,9 @@ function renderState(s) {
 
 async function refreshState() {
   try {
-    const s = await api.get("/api/state");
+    const s = await api.get("api/state");
     renderState(s);
-    const pending = await api.get("/api/messages/pending");
+    const pending = await api.get("api/messages/pending");
     for (const m of pending.messages)
       addMessage("character", m.text, m.ts, { kind: m.kind, mood: m.mood });
   } catch (e) { /* сервер может перезапускаться */ }
@@ -145,7 +145,7 @@ async function refreshState() {
 
 /* ---------- История и чат ---------- */
 async function loadHistory() {
-  const { messages } = await api.get("/api/messages");
+  const { messages } = await api.get("api/messages");
   $("#chat-feed").innerHTML = "";
   for (const m of messages)
     addMessage(m.role, m.text, m.ts, { kind: m.kind, mood: m.mood });
@@ -161,7 +161,7 @@ async function sendMessage(text) {
   let preview = addMessage("character", "");
   let acc = "";
   try {
-    const resp = await fetch("/api/chat/stream", {
+    const resp = await fetch("api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
@@ -245,7 +245,7 @@ $("#chat-form").addEventListener("submit", (e) => {
 
 /* ---------- Память ---------- */
 async function loadMemory() {
-  const { memory } = await api.get("/api/memory");
+  const { memory } = await api.get("api/memory");
   const box = $("#memory-list");
   box.innerHTML = "";
   for (const m of memory) {
@@ -261,7 +261,7 @@ async function loadMemory() {
     pin.textContent = "📌";
     pin.title = m.pinned ? "Открепить" : "Помнить всегда";
     pin.addEventListener("click", async () => {
-      await api.post(`/api/memory/${m.id}/pin`, { pinned: !m.pinned });
+      await api.post(`api/memory/${m.id}/pin`, { pinned: !m.pinned });
       loadMemory();
     });
     head.appendChild(pin);
@@ -276,7 +276,7 @@ $("#refresh-memory").addEventListener("click", loadMemory);
 
 /* ---------- Дневник ---------- */
 async function loadDiary() {
-  const { diary } = await api.get("/api/diary");
+  const { diary } = await api.get("api/diary");
   const box = $("#diary-list");
   box.innerHTML = "";
   if (!diary.length) {
@@ -302,7 +302,7 @@ $("#refresh-diary").addEventListener("click", loadDiary);
 
 /* ---------- Персонаж + галерея ---------- */
 async function loadGallery() {
-  const { presets, current } = await api.get("/api/persona/gallery");
+  const { presets, current } = await api.get("api/persona/gallery");
   const box = $("#gallery");
   box.innerHTML = "";
   for (const p of presets) {
@@ -323,7 +323,7 @@ async function loadGallery() {
       const keep = confirm(
         "Сохранить память диалогов?\nOK — память остаётся, " +
         "Отмена — начать с чистого листа.");
-      const r = await api.post("/api/persona/select",
+      const r = await api.post("api/persona/select",
         { id: p.id, keep_memory: keep });
       if (r.ok) { loadPersona(); loadGallery(); refreshState(); loadHistory(); }
     });
@@ -335,7 +335,7 @@ async function loadGallery() {
 }
 
 async function loadPersona() {
-  const { persona, trait_labels } = await api.get("/api/persona");
+  const { persona, trait_labels } = await api.get("api/persona");
   $("#p-name").value = persona.name;
   $("#p-style").value = persona.speech_style;
   $("#p-bio").value = persona.bio;
@@ -360,7 +360,7 @@ $("#save-persona").addEventListener("click", async () => {
   document.querySelectorAll("#traits-box input").forEach((i) => {
     traits[i.dataset.trait] = Number(i.value);
   });
-  await api.put("/api/persona", {
+  await api.put("api/persona", {
     name: $("#p-name").value,
     traits,
     speech_style: $("#p-style").value,
@@ -374,7 +374,7 @@ $("#save-persona").addEventListener("click", async () => {
 
 /* ---------- Карточка пользователя ---------- */
 async function loadUserCard() {
-  const { user_card } = await api.get("/api/user-card");
+  const { user_card } = await api.get("api/user-card");
   $("#uc-name").value = user_card.name || "";
   $("#uc-city").value = user_card.city || "";
   $("#uc-job").value = user_card.job || "";
@@ -386,7 +386,7 @@ async function loadUserCard() {
 $("#save-usercard").addEventListener("click", async () => {
   const lines = (sel) => $(sel).value.split("\n")
     .map((s) => s.trim()).filter(Boolean);
-  await api.put("/api/user-card", {
+  await api.put("api/user-card", {
     name: $("#uc-name").value,
     city: $("#uc-city").value,
     job: $("#uc-job").value,
@@ -408,7 +408,7 @@ const PARAM_LABELS = {
 };
 
 async function loadAdaptation() {
-  const data = await api.get("/api/adaptation");
+  const data = await api.get("api/adaptation");
   const tbody = $("#adapt-table tbody");
   tbody.innerHTML = "";
   for (const [name, cur] of Object.entries(data.current)) {
@@ -457,14 +457,14 @@ async function loadAdaptation() {
 }
 
 $("#reset-adaptation").addEventListener("click", async () => {
-  await api.post("/api/adaptation/reset");
+  await api.post("api/adaptation/reset");
   loadAdaptation();
   refreshState();
 });
 
 /* ---------- Экспорт / импорт / сброс ---------- */
 $("#export-btn").addEventListener("click", async () => {
-  const data = await api.get("/api/export");
+  const data = await api.get("api/export");
   const blob = new Blob([JSON.stringify(data, null, 2)],
     { type: "application/json" });
   const a = document.createElement("a");
@@ -481,7 +481,7 @@ $("#import-file").addEventListener("change", async (e) => {
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
-    const r = await fetch("/api/import", {
+    const r = await fetch("api/import", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
@@ -501,7 +501,7 @@ $("#import-file").addEventListener("change", async (e) => {
 
 $("#reset-all").addEventListener("click", async () => {
   if (!confirm("Полностью сбросить память, диалог и адаптацию?")) return;
-  await api.post("/api/reset");
+  await api.post("api/reset");
   location.reload();
 });
 

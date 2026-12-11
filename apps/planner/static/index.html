@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Командная консоль дня</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="static/style.css">
 </head>
 <body>
 <header class="topbar">
@@ -177,7 +177,7 @@
         <div id="feed-list"></div>
         <div class="subhead">OPML</div>
         <div class="form-row" style="display:flex;gap:6px;flex-wrap:wrap">
-          <a class="btn small" href="/api/feeds/opml" download>Экспорт .opml</a>
+          <a class="btn small" href="api/feeds/opml" download>Экспорт .opml</a>
           <input type="file" id="opml-file" accept=".opml,.xml" class="hidden">
           <button class="btn small" id="opml-pick">Импорт из файла…</button>
           <button class="btn small" id="opml-import" disabled>Загрузить</button>
@@ -224,6 +224,6 @@
     </div>
   </section>
 </main>
-<script src="/static/app.js"></script>
+<script src="static/app.js"></script>
 </body>
 </html>

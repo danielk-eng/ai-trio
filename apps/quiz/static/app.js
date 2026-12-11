@@ -59,7 +59,7 @@ $("#dateline").textContent = new Date().toLocaleDateString("ru-RU",
 
 /* ---------- health ---------- */
 async function loadHealth() {
-  const h = await api("/api/health");
+  const h = await api("api/health");
   $("#llm-badge").textContent = h.llm.offline ? "печать: офлайн" : "печать: " + h.llm.model;
   $("#sb-llm").textContent = h.llm.offline
     ? "Генерация: офлайн-шаблоны" : "Генерация: " + h.llm.model;
@@ -73,7 +73,7 @@ const blitzMode = () => $("#blitz-mode").checked;
 async function loadTopics() {
   const list = $("#topics-list");
   list.innerHTML = "<p class='hint'>Верстаем полосу…</p>";
-  const data = await api("/api/topics");
+  const data = await api("api/topics");
   $("#demo-notice").classList.toggle("hidden", !data.demo);
   $("#trend-day").textContent = data.day || "—";
   $("#sb-trends").textContent = data.demo
@@ -102,7 +102,7 @@ async function loadTopics() {
 }
 
 async function loadDailyHistory() {
-  const h = await api("/api/daily/history");
+  const h = await api("api/daily/history");
   const box = $("#daily-history");
   if (!h.days.length) {
     box.innerHTML = "<span class='hint'>сегодняшний выпуск ещё не свёрстан</span>";
@@ -118,7 +118,7 @@ $("#daily-start").addEventListener("click", async (e) => {
   const btn = e.target;
   btn.disabled = true; btn.textContent = "Верстаем…";
   try {
-    const q = await post("/api/daily", { mode: blitzMode() ? "blitz" : "normal" });
+    const q = await post("api/daily", { mode: blitzMode() ? "blitz" : "normal" });
     beginQuiz(q);
   } catch (err) {
     alert("Не удалось собрать викторину дня: " + err.message);
@@ -128,7 +128,7 @@ $("#daily-start").addEventListener("click", async (e) => {
 });
 $("#refresh-topics").addEventListener("click", async () => {
   $("#topics-list").innerHTML = "<p class='hint'>Обновление трендов…</p>";
-  await post("/api/topics/refresh");
+  await post("api/topics/refresh");
   loadTopics();
 });
 $("#custom-create").addEventListener("click", (e) => {
@@ -148,7 +148,7 @@ async function startQuiz(topic, btn) {
   btn.disabled = true;
   btn.textContent = "Верстаем…";
   try {
-    quiz = await post("/api/quizzes",
+    quiz = await post("api/quizzes",
                       { topic, mode: blitzMode() ? "blitz" : "normal" });
   } catch (e) {
     alert("Не удалось создать викторину: " + e.message);
@@ -223,7 +223,7 @@ async function onTimeout() {
   if (answered) return;
   answered = true;
   times[qIndex] = (quiz.blitz_seconds || 15) + 1;
-  const r = await post(`/api/quizzes/${quiz.id}/check`,
+  const r = await post(`api/quizzes/${quiz.id}/check`,
                        { index: qIndex, chosen: null });
   verdicts[qIndex] = false;
   const card = $(".question-card");
@@ -264,7 +264,7 @@ function rateRow(card, i) {
       row.querySelectorAll(".rate-btn").forEach((x) => x.classList.remove("on"));
       b.classList.add("on");
       try {
-        await post(`/api/quizzes/${quiz.id}/questions/${i}/rate`,
+        await post(`api/quizzes/${quiz.id}/questions/${i}/rate`,
                    { rating: +b.dataset.r });
       } catch {}
     }));
@@ -324,7 +324,7 @@ function renderQuestion() {
     times[qIndex] = elapsedSec();
     stopTimer();
     answers[qIndex] = chosen;
-    const r = await post(`/api/quizzes/${quiz.id}/check`,
+    const r = await post(`api/quizzes/${quiz.id}/check`,
                          { index: qIndex, chosen });
     verdicts[qIndex] = r.correct;
     opts.querySelectorAll(".opt-btn").forEach((x) => {
@@ -377,7 +377,7 @@ $("#life-fifty").addEventListener("click", async () => {
   const q = quiz.questions[qIndex];
   if (q.format !== "choice") return;
   try {
-    const r = await post(`/api/quizzes/${quiz.id}/lifeline/fifty`,
+    const r = await post(`api/quizzes/${quiz.id}/lifeline/fifty`,
                          { index: qIndex });
     document.querySelectorAll(".opt-btn").forEach((x) => {
       if (!r.options.includes(x.dataset.val)) {
@@ -402,7 +402,7 @@ $("#life-skip").addEventListener("click", () => {
 
 async function finishQuiz() {
   stopTimer();
-  const res = await post(`/api/quizzes/${quiz.id}/submit`, {
+  const res = await post(`api/quizzes/${quiz.id}/submit`, {
     answers, times, skips,
     lifelines: { fifty: life.fifty, skip: life.skip },
   });
@@ -491,17 +491,17 @@ function renderEditor() {
   box.querySelectorAll(".edit-item").forEach((row) => {
     const i = +row.dataset.i;
     row.querySelector('[data-act="del"]').addEventListener("click", async () => {
-      try { quiz = await del(`/api/quizzes/${quiz.id}/questions/${i}`);
+      try { quiz = await del(`api/quizzes/${quiz.id}/questions/${i}`);
             answers = new Array(quiz.questions.length).fill(null);
             renderEditor(); } catch (e) { alert(e.message); }
     });
     row.querySelector('[data-act="flag"]').addEventListener("click", async () => {
-      try { quiz = await post(`/api/quizzes/${quiz.id}/questions/${i}/flag`);
+      try { quiz = await post(`api/quizzes/${quiz.id}/questions/${i}/flag`);
             renderEditor(); } catch (e) { alert(e.message); }
     });
     row.querySelector('[data-act="regen"]').addEventListener("click", async (e) => {
       e.target.disabled = true; e.target.textContent = "верстаем…";
-      try { quiz = await post(`/api/quizzes/${quiz.id}/questions/${i}/regenerate`);
+      try { quiz = await post(`api/quizzes/${quiz.id}/questions/${i}/regenerate`);
             renderEditor(); } catch (e2) { alert(e2.message); renderEditor(); }
     });
   });
@@ -512,7 +512,7 @@ function renderEditor() {
       distractors: $("#add-d").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
-      quiz = await post(`/api/quizzes/${quiz.id}/questions`, body);
+      quiz = await post(`api/quizzes/${quiz.id}/questions`, body);
       answers.push(null); times.push(null);
       renderEditor();
     } catch (e) { alert(e.message); }
@@ -522,7 +522,7 @@ function renderEditor() {
 /* ---------- повторение ошибок ---------- */
 async function updateReviewBadge() {
   try {
-    const d = await api("/api/review");
+    const d = await api("api/review");
     const b = $("#review-badge");
     b.textContent = d.due;
     b.classList.toggle("hidden", !d.due);
@@ -530,7 +530,7 @@ async function updateReviewBadge() {
 }
 
 async function loadReview() {
-  const d = await api("/api/review");
+  const d = await api("api/review");
   $("#review-summary").textContent =
     `карточек всего: ${d.total} · к повторению сейчас: ${d.due}` +
     (d.next_due_ts ? ` · следующая: ${fmtDT(d.next_due_ts)}` : "");
@@ -565,7 +565,7 @@ async function renderCard(card) {
   const answer = async (chosen, btn) => {
     if (done) return;
     done = true;
-    const r = await post(`/api/review/${card.id}/answer`, { chosen });
+    const r = await post(`api/review/${card.id}/answer`, { chosen });
     opts.querySelectorAll(".opt-btn").forEach((x) => {
       x.disabled = true;
       if (x.dataset.val === r.answer) x.classList.add("picked");
@@ -609,7 +609,7 @@ async function renderCard(card) {
 
 /* ---------- история ---------- */
 async function showReview(id, title = "") {
-  const r = await api(`/api/quizzes/${id}/result`);
+  const r = await api(`api/quizzes/${id}/result`);
   $("#history-detail").innerHTML = `
     <h3 class="headline" style="margin:14px 0 10px;font-size:18px">Разбор «${title}» — ${r.score}/${r.total}${r.points ? `, ${r.points} очк.` : ""}</h3>` +
     r.results.map((x) => `
@@ -624,7 +624,7 @@ async function showReview(id, title = "") {
 }
 
 async function loadHistory() {
-  const data = await api("/api/history");
+  const data = await api("api/history");
   const list = $("#history-list");
   $("#history-detail").innerHTML = "";
   if (!data.quizzes.length) {
@@ -651,7 +651,7 @@ async function loadHistory() {
       ${q.attempts ? '<button class="btn small" data-act="review">разбор</button>' : ""}`;
     row.querySelector('[data-act="again"]').addEventListener("click", async (e) => {
       e.target.disabled = true;
-      const q2 = await api(`/api/quizzes/${q.id}`);
+      const q2 = await api(`api/quizzes/${q.id}`);
       beginQuiz(q2);
     });
     const rv = row.querySelector('[data-act="review"]');
@@ -662,7 +662,7 @@ async function loadHistory() {
 
 /* ---------- сводка ---------- */
 async function loadStats() {
-  const d = await api("/api/stats");
+  const d = await api("api/stats");
   const box = $("#stats-box");
   if (!d.attempts) {
     box.innerHTML = "<p class='hint'>Статистика появится после первой викторины.</p>";
@@ -724,7 +724,7 @@ function paramLabel(name) {
 }
 
 async function loadAdaptation() {
-  const d = await api("/api/adaptation");
+  const d = await api("api/adaptation");
   $("#sb-diff").textContent =
     `Сложность: ${d.difficulty_level} · викторин: ${d.stats.quizzes}`;
   $("#types-table").innerHTML =
@@ -760,13 +760,13 @@ async function loadAdaptation() {
 
 $("#ad-reset").addEventListener("click", async () => {
   if (!confirm("Сбросить сложность, веса типов и интересы к темам?")) return;
-  await post("/api/adaptation/reset");
+  await post("api/adaptation/reset");
   loadAdaptation();
   loadTopics();
 });
 
 $("#state-export").addEventListener("click", async () => {
-  const data = await api("/api/export");
+  const data = await api("api/export");
   const blob = new Blob([JSON.stringify(data, null, 2)],
     { type: "application/json" });
   const a = document.createElement("a");
@@ -791,7 +791,7 @@ $("#state-file").addEventListener("change", async (e) => {
   if (!confirm(`Импортировать состояние из «${f.name}»? ` +
                "Текущие данные будут заменены.")) return;
   try {
-    const r = await post("/api/import", data);
+    const r = await post("api/import", data);
     const total = Object.values(r.imported || {})
       .reduce((a, b) => a + b, 0);
     $("#state-status").textContent =
@@ -821,7 +821,7 @@ updateReviewBadge();
   }
   const qid = +(qp.get("quiz") || 0);
   if (qid) {
-    api(`/api/quizzes/${qid}`).then(async (q) => {
+    api(`api/quizzes/${qid}`).then(async (q) => {
       beginQuiz(q);
       qIndex = +(qp.get("i") || 0);
       renderQuestion();

@@ -64,7 +64,7 @@ setInterval(tickClock, 1000); tickClock();
 /* ---------- health ---------- */
 async function loadHealth() {
   try {
-    const h = await api("/api/health");
+    const h = await api("api/health");
     const b = $("#llm-badge");
     if (h.llm.offline) { b.textContent = "LLM: офлайн"; b.className = "badge offline"; }
     else { b.textContent = "LLM: " + h.llm.model; b.className = "badge online"; }
@@ -98,7 +98,7 @@ async function loadNews() {
   const params = new URLSearchParams();
   if (newsQ) params.set("q", newsQ);
   if (newsSaved) params.set("saved", "1");
-  const data = await api("/api/news" + (params.size ? "?" + params : ""));
+  const data = await api("api/news" + (params.size ? "?" + params : ""));
   $("#demo-notice").classList.toggle("hidden", !data.demo);
   const errs = Object.keys(data.errors || {});
   $("#news-errors").innerHTML = errs.length
@@ -152,17 +152,17 @@ async function loadNews() {
           const box = $("#sum-" + a.id);
           box.classList.remove("hidden");
           box.textContent = "…";
-          const r = await post(`/api/news/${a.id}/summary`);
+          const r = await post(`api/news/${a.id}/summary`);
           box.textContent = r.summary + (r.offline ? "  (офлайн)" : "");
           return;
         }
         if (act === "save") {
-          await post(`/api/news/${a.id}/save`);
+          await post(`api/news/${a.id}/save`);
           loadNews();
           return;
         }
         // фидбек распространяется на всю дубль-группу
-        await post(`/api/news/${a.id}/feedback`,
+        await post(`api/news/${a.id}/feedback`,
                    { action: act, ids: a.ids });
         loadNews();
       }));
@@ -182,7 +182,7 @@ $("#news-saved").addEventListener("click", () => {
 });
 $("#refresh-news").addEventListener("click", async () => {
   $("#news-list").innerHTML = "<p class='hint'>Обновление лент…</p>";
-  await post("/api/news/refresh");
+  await post("api/news/refresh");
   loadNews();
 });
 
@@ -191,9 +191,9 @@ let tlWindow = null;   // [t0, t1] окна таймлайна для now-line
 
 async function loadDay() {
   const [fs, upc, stats] = await Promise.all([
-    api("/api/calendar/freeslots"),
-    api("/api/events/upcoming?hours=72"),
-    api("/api/calendar/stats?days=7"),
+    api("api/calendar/freeslots"),
+    api("api/events/upcoming?hours=72"),
+    api("api/calendar/stats?days=7"),
   ]);
   tlWindow = fs.window;
   const [t0, t1] = fs.window;
@@ -216,7 +216,7 @@ async function loadDay() {
     el.title = `${e.title} ${fmtTime(e.start_ts)}–${fmtTime(e.end_ts)} — клик: удалить`;
     el.addEventListener("click", async () => {
       if (confirm(`Удалить «${e.title}»?`)) {
-        await fetch(`/api/events/${e.id}`, { method: "DELETE" });
+        await fetch(`api/events/${e.id}`, { method: "DELETE" });
         loadDay();
       }
     });
@@ -278,7 +278,7 @@ $("#ev-create").addEventListener("click", async () => {
   const start = new Date(`${dateV}T${timeV}`).getTime() / 1000;
   const dows = [...document.querySelectorAll("#ev-dows input:checked")]
     .map((c) => +c.value);
-  await post("/api/events", {
+  await post("api/events", {
     title, start_ts: start,
     end_ts: start + (+$("#ev-dur").value || 60) * 60,
     repeat_weekdays: dows.length ? dows : null,
@@ -291,7 +291,7 @@ $("#quick-add").addEventListener("click", async () => {
   const text = $("#quick-text").value.trim();
   if (!text) return;
   try {
-    const r = await post("/api/events/quick", { text });
+    const r = await post("api/events/quick", { text });
     const e = r.event;
     $("#quick-status").textContent =
       `Добавлено (${{ llm: "LLM", offline: "офлайн", regex: "regex" }[r.parsed_by] || r.parsed_by}): «${e.title}» — ${fmtDT(e.start_ts)}` +
@@ -312,7 +312,7 @@ $("#habit-sched").addEventListener("change", (e) => {
 });
 
 async function loadHabits() {
-  const data = await api("/api/habits");
+  const data = await api("api/habits");
   $("#demo-habits").classList.toggle("hidden", !data.demo);
   const xp = data.xp;
   $("#xp-level").textContent = "LVL " + xp.level;
@@ -354,7 +354,7 @@ async function loadHabits() {
       <details class="ev-details"><summary>вероятности по дням</summary>
         <div class="dow-bars">${bars}</div></details>`;
     card.querySelector(".mark-btn").addEventListener("click", async () => {
-      const r = await post(`/api/habits/${h.id}/mark`, { done: !h.today_done });
+      const r = await post(`api/habits/${h.id}/mark`, { done: !h.today_done });
       if (r.xp_gain > 0) {
         const panel = $("#xp-panel");
         panel.classList.remove("xp-pop");
@@ -365,7 +365,7 @@ async function loadHabits() {
     });
     card.querySelector(".danger").addEventListener("click", async () => {
       if (confirm(`Удалить привычку «${h.name}»?`)) {
-        await fetch(`/api/habits/${h.id}`, { method: "DELETE" });
+        await fetch(`api/habits/${h.id}`, { method: "DELETE" });
         loadHabits();
       }
     });
@@ -389,14 +389,14 @@ $("#habit-add").addEventListener("click", async () => {
     schedule = { type: "per_week", times: +$("#habit-times").value || 3 };
   }
   try {
-    await post("/api/habits", { name, schedule });
+    await post("api/habits", { name, schedule });
     $("#habit-name").value = "";
     loadHabits();
   } catch (e) { alert(e.message); }
 });
 
 async function resetDemo() {
-  await post("/api/demo/reset");
+  await post("api/demo/reset");
   loadHabits(); loadDay();
 }
 $("#demo-reset-hab")?.addEventListener("click", resetDemo);
@@ -405,8 +405,8 @@ $("#demo-reset")?.addEventListener("click", resetDemo);
 /* ==================== ДАЙДЖЕСТ ==================== */
 async function loadDigest() {
   const [news, fs, hab, stats] = await Promise.all([
-    api("/api/news"), api("/api/calendar/freeslots"),
-    api("/api/habits"), api("/api/calendar/stats?days=7")]);
+    api("api/news"), api("api/calendar/freeslots"),
+    api("api/habits"), api("api/calendar/stats?days=7")]);
   $("#digest-date").textContent =
     new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
   const due = hab.habits.filter((h) => h.due_today);
@@ -463,7 +463,7 @@ function paramLabel(name, labels) {
 }
 
 async function loadAdaptation() {
-  const d = await api("/api/adaptation");
+  const d = await api("api/adaptation");
   const weights = [...d.bandit.weights].sort((a, b) => Math.abs(b.theta) - Math.abs(a.theta));
   $("#bandit-table").innerHTML =
     "<tr><th>Признак</th><th>θ</th><th>начало</th></tr>" +
@@ -491,7 +491,7 @@ async function loadAdaptation() {
 
 $("#ad-reset").addEventListener("click", async () => {
   if (!confirm("Сбросить веса бандита и параметры адаптации к начальным?")) return;
-  await post("/api/adaptation/reset");
+  await post("api/adaptation/reset");
   loadAdaptation();
   loadNews();
 });
@@ -499,7 +499,7 @@ $("#ad-reset").addEventListener("click", async () => {
 /* ==================== НАСТРОЙКИ ==================== */
 async function loadSettings() {
   const [feedsData, kw] = await Promise.all([
-    api("/api/feeds"), api("/api/keywords")]);
+    api("api/feeds"), api("api/keywords")]);
   $("#feed-list").innerHTML = feedsData.feeds.map((f) =>
     `<div class="feed-row ${f.active ? "" : "off"}">
        <span class="tag">${f.builtin ? "built-in" : "custom"}</span>
@@ -508,7 +508,7 @@ async function loadSettings() {
      </div>`).join("");
   $("#feed-list").querySelectorAll("[data-fid]").forEach((b) =>
     b.addEventListener("click", async () => {
-      await fetch(`/api/feeds/${b.dataset.fid}`, { method: "DELETE" });
+      await fetch(`api/feeds/${b.dataset.fid}`, { method: "DELETE" });
       loadSettings();
     }));
   const chips = (kind, sel) => {
@@ -518,7 +518,7 @@ async function loadSettings() {
       || `<span class="hint">пусто</span>`;
     $("#" + sel).querySelectorAll("[data-kid]").forEach((b) =>
       b.addEventListener("click", async () => {
-        await fetch(`/api/keywords/${b.dataset.kid}`, { method: "DELETE" });
+        await fetch(`api/keywords/${b.dataset.kid}`, { method: "DELETE" });
         loadSettings(); loadNews();
       }));
   };
@@ -531,7 +531,7 @@ $("#feed-add").addEventListener("click", async () => {
   if (!url) return;
   $("#feed-status").textContent = "Проверяю ленту…";
   try {
-    const r = await post("/api/feeds",
+    const r = await post("api/feeds",
       { url, name: $("#feed-name").value.trim() || null });
     $("#feed-status").textContent =
       `Подключён «${r.name}» — ${r.items ?? "?"} статей в выдаче.`;
@@ -554,7 +554,7 @@ $("#opml-file").addEventListener("change", (e) => {
 $("#opml-import").addEventListener("click", async () => {
   if (!opmlText) return;
   try {
-    const r = await post("/api/feeds/opml", { opml: opmlText });
+    const r = await post("api/feeds/opml", { opml: opmlText });
     $("#opml-status").textContent =
       `Импортировано: +${r.added} источников (пропущено ${r.skipped} из ${r.total}).`;
     loadSettings(); loadNews();
@@ -562,7 +562,7 @@ $("#opml-import").addEventListener("click", async () => {
 });
 
 $("#state-export").addEventListener("click", async () => {
-  const data = await api("/api/export");
+  const data = await api("api/export");
   const blob = new Blob([JSON.stringify(data, null, 2)],
     { type: "application/json" });
   const a = document.createElement("a");
@@ -587,7 +587,7 @@ $("#state-file").addEventListener("change", async (e) => {
   if (!confirm(`Импортировать состояние из «${f.name}»? ` +
                "Текущие данные будут заменены.")) return;
   try {
-    const r = await post("/api/import", data);
+    const r = await post("api/import", data);
     const total = Object.values(r.imported || {})
       .reduce((a, b) => a + b, 0);
     $("#state-status").textContent =
@@ -603,7 +603,7 @@ const addKw = async (kind, sel) => {
   const word = inp.value.trim();
   if (!word) return;
   try {
-    await post("/api/keywords", { word, kind });
+    await post("api/keywords", { word, kind });
     inp.value = "";
     loadSettings(); loadNews();
   } catch (e) { alert(e.message); }
