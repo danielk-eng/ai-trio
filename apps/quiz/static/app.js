@@ -42,6 +42,7 @@ document.querySelectorAll(".tab").forEach((b) =>
     if (b.dataset.tab === "history") loadHistory();
     if (b.dataset.tab === "review") loadReview();
     if (b.dataset.tab === "stats") loadStats();
+    if (b.dataset.tab === "profile") loadProfile();
   }));
 
 const setTheme = (t) => {
@@ -65,6 +66,150 @@ async function loadHealth() {
     ? "Генерация: офлайн-шаблоны" : "Генерация: " + h.llm.model;
   $("#sb-trends").textContent = h.trends.demo
     ? "Темы: демо-набор" : `Темы: Wikipedia ${h.trends.day}`;
+}
+
+/* ---------- анкета читателя ---------- */
+let profile = null;
+const selInterests = new Set();
+const AGE_PRESETS = [
+  { label: "до 18", min: null, max: 17 },
+  { label: "18–24", min: 18, max: 24 },
+  { label: "25–30", min: 25, max: 30 },
+  { label: "30+", min: 30, max: null },
+];
+
+function updateProfileBadge(d) {
+  const parts = [];
+  if (d.interests.length) parts.push(d.interests.join(", "));
+  if (d.age_label) parts.push("возраст " + d.age_label +
+    (d.band_label ? ` · ${d.band_label}` : ""));
+  $("#sb-profile").textContent = parts.length
+    ? "Читатель: " + parts.join(" · ") : "анкета не заполнена";
+}
+
+function renderInterestChips() {
+  const box = $("#interest-chips");
+  const presetLower = new Set(profile.presets.map((p) => p.toLowerCase()));
+  const custom = profile.interests.filter(
+    (i) => !presetLower.has(i.toLowerCase()));
+  box.innerHTML = "";
+  const mk = (label, isCustom) => {
+    const b = document.createElement("button");
+    b.className = "chip" + (selInterests.has(label.toLowerCase()) ? " on" : "");
+    b.textContent = label + (isCustom ? " ×" : "");
+    b.addEventListener("click", () => {
+      const key = label.toLowerCase();
+      if (selInterests.has(key)) selInterests.delete(key);
+      else selInterests.add(key);
+      b.classList.toggle("on");
+    });
+    box.appendChild(b);
+  };
+  profile.presets.forEach((p) => mk(p, false));
+  custom.forEach((c) => mk(c, true));
+}
+
+function renderAgePresets() {
+  const box = $("#age-presets");
+  if (box.dataset.done) return;
+  box.dataset.done = "1";
+  AGE_PRESETS.forEach((p) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = p.label;
+    b.addEventListener("click", () => {
+      $("#age-min").value = p.min ?? "";
+      $("#age-max").value = p.max ?? "";
+    });
+    box.appendChild(b);
+  });
+}
+
+async function loadProfile() {
+  profile = await api("/api/profile");
+  selInterests.clear();
+  profile.interests.forEach((i) => selInterests.add(i.toLowerCase()));
+  renderInterestChips();
+  renderAgePresets();
+  $("#age-min").value = profile.age_min ?? "";
+  $("#age-max").value = profile.age_max ?? "";
+  updateProfileBadge(profile);
+  $("#profile-status").textContent = profile.band_label
+    ? `полоса аудитории: ${profile.band_label} (${profile.band_note})`
+    : "";
+}
+
+async function saveProfile(clear) {
+  const custom = clear ? [] : $("#interest-custom").value
+    .split(",").map((s) => s.trim()).filter(Boolean);
+  // Чипы хранят ключ в нижнем регистре — возвращаем каноническое
+  // написание пресета или сохранённой рубрики.
+  const canon = (key) => {
+    const p = profile.presets.find((x) => x.toLowerCase() === key);
+    if (p) return p;
+    return profile.interests.find((i) => i.toLowerCase() === key) || key;
+  };
+  const interests = clear ? [] : [...new Set(
+    [...selInterests].map(canon).concat(custom))].slice(0, 8);
+  const num = (v) => (v === "" || v == null ? null : parseInt(v, 10));
+  const body = clear ? { interests: [], age_min: null, age_max: null }
+    : { interests, age_min: num($("#age-min").value),
+        age_max: num($("#age-max").value) };
+  try {
+    profile = await post("/api/profile", body);
+    $("#profile-status").textContent = clear
+      ? "анкета очищена" : "анкета сохранена — полоса обновлена";
+    $("#interest-custom").value = "";
+    selInterests.clear();
+    profile.interests.forEach((i) => selInterests.add(i.toLowerCase()));
+    updateProfileBadge(profile);
+    loadTopics();
+    loadProfile();
+  } catch (e) {
+    alert("Не удалось сохранить анкету: " + e.message);
+  }
+}
+$("#profile-save").addEventListener("click", () => saveProfile(false));
+$("#profile-clear").addEventListener("click", () => saveProfile(true));
+
+/* ---------- «подобрано для тебя» ---------- */
+async function loadForYou() {
+  const box = $("#for-you");
+  let d;
+  try { d = await api("/api/personal-topics"); }
+  catch { box.innerHTML = ""; return; }
+  if (!d.topics || !d.topics.length) {
+    box.innerHTML = profile && !profile.interests.length
+      ? `<div class="for-you"><div class="fy-kicker">подобрано для тебя</div>
+         <p class="hint">Анкета не заполнена — <button class="linklike"
+           id="fy-profile">заполните её</button>, и редакция подберёт
+         темы под ваши интересы.</p></div>`
+      : "";
+    const b = box.querySelector("#fy-profile");
+    if (b) b.addEventListener("click", () => showTab("profile"));
+    return;
+  }
+  box.innerHTML = `<div class="for-you"><div class="fy-kicker">подобрано для тебя</div>
+    <div class="fy-sub">по анкете читателя${profile && profile.age_label
+      ? " · возраст " + profile.age_label +
+        (profile.band_label ? " (" + profile.band_label + ")" : "")
+      : ""} · ${d.interests.join(", ")}</div>
+    <div class="topics-grid" id="fy-grid"></div></div>`;
+  const grid = box.querySelector("#fy-grid");
+  for (const t of d.topics) {
+    const card = document.createElement("div");
+    card.className = "topic-card";
+    card.innerHTML = `
+      <div class="topic-rank">${t.source === "wiki" ? "поиск Wikipedia" : "рубрика редакции"}</div>
+      <div class="topic-title">${t.title}</div>
+      <div class="topic-meta">
+        <span class="interest-note">по интересу «${t.matched.join("», «")}»</span>
+      </div>
+      <button class="btn small">Составить викторину</button>`;
+    card.querySelector("button").addEventListener("click", (e) =>
+      startQuiz(t.article, e.target));
+    grid.appendChild(card);
+  }
 }
 
 /* ---------- темы + викторина дня ---------- */
@@ -99,6 +244,7 @@ async function loadTopics() {
   list.innerHTML = "";
   list.appendChild(grid);
   loadDailyHistory();
+  loadForYou();
 }
 
 async function loadDailyHistory() {
@@ -805,6 +951,7 @@ $("#state-file").addEventListener("change", async (e) => {
 /* ---------- init ---------- */
 loadHealth();
 loadTopics();
+loadProfile();
 updateReviewBadge();
 // глубокие ссылки: ?tab=topics|quiz|history|adaptation|review|stats,
 // ?quiz=<id>&i=<n>&choose=<вариант> — прохождение вопроса,
