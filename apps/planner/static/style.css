@@ -398,11 +398,54 @@ td.num { text-align: right; }
 .kw-chip button { border: none; background: none; color: var(--text-dim); cursor: pointer; font-size: 12px; padding: 0 2px; }
 .kw-chip button:hover { color: var(--red); }
 
+/* ---------- Развлечения ---------- */
+.fun-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.quote-text { font-size: 16px; line-height: 1.55; margin: 4px 0 8px; }
+.tarot-result { margin: 6px 0 10px; }
+.tarot-card {
+  display: inline-flex; flex-direction: column; align-items: center;
+  min-width: 180px; max-width: 240px; padding: 16px 14px;
+  border-radius: 12px; text-align: center;
+  background: linear-gradient(160deg, #1a2340, #0e1424);
+  border: 1px solid var(--violet); color: var(--text);
+  box-shadow: 0 4px 18px rgba(0,0,0,.35), inset 0 0 20px rgba(139,124,246,.08);
+}
+.tarot-name { font-size: 17px; font-weight: 700; color: var(--violet); }
+.tarot-sub { font-size: 11px; color: var(--text-dim); font-family: var(--mono);
+  letter-spacing: 1px; text-transform: uppercase; margin: 4px 0 8px; }
+.tarot-meaning { font-size: 12.5px; color: var(--text-dim); line-height: 1.5; }
+.deck-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px; max-height: 320px; overflow-y: auto; margin-top: 8px;
+}
+.deck-card {
+  padding: 8px 6px; border-radius: 8px; font-size: 11px; line-height: 1.25;
+  border: 1px solid var(--border); background: var(--bg-soft);
+  color: var(--text); cursor: pointer; transition: all var(--speed);
+  min-height: 52px;
+}
+.deck-card:hover:not(:disabled) {
+  border-color: var(--violet); color: var(--violet);
+  box-shadow: 0 0 8px rgba(139,124,246,.25);
+}
+.deck-card:disabled { opacity: .4; cursor: default; }
+.dice-result {
+  font-family: var(--mono); font-size: 56px; font-weight: 700;
+  color: var(--green); text-align: center; margin: 8px 0;
+  text-shadow: 0 0 18px var(--green-dim); min-height: 72px;
+  display: flex; align-items: center; justify-content: center;
+}
+.dice-pop { animation: dicepop 450ms ease-out; }
+@keyframes dicepop {
+  0% { transform: scale(1.6); opacity: .3; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
 /* ---------- Адаптив ---------- */
 @media (max-width: 1150px) {
   .console-grid { grid-template-columns: 1fr; height: auto; }
   .col-body { max-height: 520px; }
-  .digest-grid, .ad-grid, .set-grid { grid-template-columns: 1fr; }
+  .digest-grid, .ad-grid, .set-grid, .fun-grid { grid-template-columns: 1fr; }
   .topbar { flex-wrap: wrap; height: auto; padding: 10px 14px; gap: 10px; }
   main { height: auto; }
 }

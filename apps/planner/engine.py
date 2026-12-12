@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import sqlite3
 import time
@@ -21,7 +22,7 @@ from core.bandit import LinUCB
 from core.llm import LLMClient, LLMSettings
 from core.memory import MemoryStream
 
-from . import calparse, feeds
+from . import calparse, entertainment, feeds, profile as user_profile
 from .config import (ARTICLE_FEED_SIZE, ARTICLE_MAX, FEED_INTERVAL_MIN,
                      FEED_TIMEOUT_SEC, RSS_SOURCES)
 from .habits import DOW_NAMES, HabitTracker
@@ -104,6 +105,13 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS fun (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    day TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    ts REAL NOT NULL
+);
 """
 
 
@@ -169,7 +177,7 @@ class PlannerEngine:
 
     _STATE_TABLES = (
         "articles", "feed_sources", "keywords", "events",
-        "habits", "habit_marks", "meta", "memory",
+        "habits", "habit_marks", "meta", "memory", "fun",
         "adaptation_params", "adaptation_meta", "adaptation_log",
     )
 
@@ -494,6 +502,83 @@ class PlannerEngine:
         return {"ok": True}
 
     # ------------------------------------------------------------------
+    # Профиль пользователя: дата рождения → возраст и знак зодиака,
+    # интересы-теги, влияющие на подборку новостей.
+    # ------------------------------------------------------------------
+
+    PROFILE_KEY = "profile"
+    MAX_INTERESTS = 30
+    INTEREST_MAX_LEN = 60
+    # Детерминированный буст ленты за совпадение с интересами профиля
+    # (не часть бандита: пересчёт мгновенный при смене интересов).
+    PROFILE_BOOST_PER = 0.3
+    PROFILE_BOOST_MAX = 0.6
+
+    def get_profile(self) -> dict[str, Any]:
+        raw = self._meta_get(self.PROFILE_KEY)
+        data = json.loads(raw) if raw else {}
+        birth_raw = data.get("birthdate")
+        birth = None
+        try:
+            birth = date.fromisoformat(birth_raw) if birth_raw else None
+        except (TypeError, ValueError):
+            birth = None
+        out: dict[str, Any] = {
+            "birthdate": birth.isoformat() if birth else None,
+            "interests": [str(i) for i in (data.get("interests") or [])],
+            "set": birth is not None,
+        }
+        if birth:
+            out["age"] = user_profile.age_years(birth)
+            out["zodiac"] = user_profile.zodiac_info(birth)
+        return out
+
+    def set_profile(self, birthdate: str,
+                    interests: list[str] | None = None) -> dict[str, Any]:
+        """Сохраняет профиль; birthdate валидируется (422 при ошибке)."""
+        birth = user_profile.validate_birthdate(birthdate)
+        clean = self._clean_interests(interests or [])
+        old = self.get_profile()
+        self._meta_set(self.PROFILE_KEY, json.dumps(
+            {"birthdate": birth.isoformat(), "interests": clean},
+            ensure_ascii=False))
+        if (old.get("birthdate") != birth.isoformat()
+                or old["interests"] != clean):
+            self.memory.add(
+                f"[профиль] дата рождения {birth.isoformat()}, "
+                f"интересы: {', '.join(clean) or '—'}",
+                type="profile", importance=4)
+        return self.get_profile()
+
+    def _clean_interests(self, interests: list) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        for raw in interests:
+            w = " ".join(str(raw).split())[:self.INTEREST_MAX_LEN]
+            lw = w.lower()
+            if not w or lw in seen:
+                continue
+            seen.add(lw)
+            out.append(w)
+            if len(out) >= self.MAX_INTERESTS:
+                break
+        return out
+
+    def profile_interests(self) -> list[str]:
+        return self.get_profile()["interests"]
+
+    def _profile_boost(self, row: sqlite3.Row,
+                       interests: list[str]) -> tuple[float, list[str]]:
+        """Буст оценки статьи за вхождение интересов профиля в текст.
+        Возвращает (boost, совпавшие интересы)."""
+        if not interests:
+            return 0.0, []
+        text = f"{row['title']} {row['summary'] or ''}".lower()
+        matched = [i for i in interests if i.lower() in text]
+        return (min(self.PROFILE_BOOST_MAX,
+                    self.PROFILE_BOOST_PER * len(matched)), matched)
+
+    # ------------------------------------------------------------------
     # Новости: загрузка и кэш
     # ------------------------------------------------------------------
 
@@ -575,15 +660,24 @@ class PlannerEngine:
             return not needle or needle in text
 
         items = []
+        interests = self.profile_interests()
         for r in rows:
             if not keep(r):
                 continue
             feats = self._article_features(r, now)
             mean, bonus = self.bandit.score_parts(feats)
+            pboost, matched = self._profile_boost(r, interests)
             why = [{"feature": f,
                     "label": FEATURE_LABELS.get(f, f),
                     "contrib": round(c, 3)}
                    for f, c in self.bandit.explain(feats)[:3]]
+            if matched:
+                why.append({
+                    "feature": "profile",
+                    "label": "интересы профиля: " + ", ".join(
+                        f"«{m}»" for m in matched[:3]),
+                    "contrib": round(pboost, 3)})
+                why = why[:4]
             items.append({
                 "id": r["id"], "ids": [r["id"]],
                 "title": r["title"], "link": r["link"],
@@ -591,8 +685,11 @@ class PlannerEngine:
                 "summary": feeds.truncate_text(r["summary"] or ""),
                 "published": r["published"],
                 "feedback": r["feedback"], "saved": bool(r["saved"]),
-                "score": round(mean + bonus, 3), "mean": round(mean, 3),
-                "bonus": round(bonus, 3), "why": why,
+                "score": round(mean + bonus + pboost, 3),
+                "mean": round(mean, 3),
+                "bonus": round(bonus, 3),
+                "profile_boost": round(pboost, 3),
+                "why": why,
             })
         items = self._dedup(items)
         items.sort(key=lambda x: (-x["score"], -x["published"]))
@@ -948,6 +1045,139 @@ class PlannerEngine:
             type="habit", importance=4)
         return {"ok": True, "habit": habit, "xp_gain": xp_gain,
                 "xp": self.xp_status()}
+
+    # ------------------------------------------------------------------
+    # Развлечения: цитата дня, гороскоп, Таро, кубик.
+    # Всё офлайн из встроенных пулов; результаты — только после действия
+    # пользователя. Дневные лимиты: Таро — 5 раскладов, кубик — 10 бросков.
+    # ------------------------------------------------------------------
+
+    TAROT_DAILY_DRAWS = 5
+    DICE_DAILY_ROLLS = 10
+    TAROT_RULE = ("До {limit} раскладов в день: карту выбираете вы сами "
+                  "из колоды в 78 карт или просите случайную. "
+                  "Лимит обновляется в полночь.")
+    DICE_RULE = ("До {limit} бросков в день на любой кубик "
+                 "(d4–d100). Лимит обновляется в полночь.")
+
+    def _fun_rows(self, kind: str, day: str) -> list[sqlite3.Row]:
+        return self._conn.execute(
+            "SELECT payload, ts FROM fun WHERE kind=? AND day=? "
+            "ORDER BY ts", (kind, day)).fetchall()
+
+    def _fun_add(self, kind: str, day: str, payload: dict) -> None:
+        self._conn.execute(
+            "INSERT INTO fun(kind, day, payload, ts) VALUES (?,?,?,?)",
+            (kind, day, json.dumps(payload, ensure_ascii=False),
+             time.time()))
+        self._conn.commit()
+
+    def fun_overview(self) -> dict[str, Any]:
+        """Снимок вкладки «Развлечения»: цитата, гороскоп по профилю,
+        остатки лимитов Таро и кубика, история бросков."""
+        today = date.today()
+        prof = self.get_profile()
+        horoscope: dict[str, Any] = {"available": False,
+                                     "need_profile": not prof["set"]}
+        if prof["set"]:
+            horoscope = entertainment.horoscope_for(
+                prof["zodiac"]["sign"], today)
+            horoscope["available"] = True
+        tarot_rows = self._fun_rows("tarot", today.isoformat())
+        dice_rows = self._fun_rows("dice", today.isoformat())
+        return {
+            "day": today.isoformat(),
+            "disclaimer": "Развлекательные элементы: это не гороскоп и "
+                          "не предсказание, а способ разнообразить день.",
+            "quote": entertainment.quote_of_day(today),
+            "horoscope": horoscope,
+            "tarot": {
+                "limit": self.TAROT_DAILY_DRAWS,
+                "used": len(tarot_rows),
+                "remaining": max(0, self.TAROT_DAILY_DRAWS - len(tarot_rows)),
+                "rule": self.TAROT_RULE.format(
+                    limit=self.TAROT_DAILY_DRAWS),
+                "draws": [
+                    {**json.loads(r["payload"]),
+                     "card": entertainment.tarot_card(
+                         json.loads(r["payload"])["card_id"])}
+                    for r in tarot_rows],
+                "deck_size": len(entertainment.tarot_deck()),
+            },
+            "dice": {
+                "limit": self.DICE_DAILY_ROLLS,
+                "used": len(dice_rows),
+                "remaining": max(0, self.DICE_DAILY_ROLLS - len(dice_rows)),
+                "rule": self.DICE_RULE.format(
+                    limit=self.DICE_DAILY_ROLLS),
+                "sides_options": entertainment.DICE_SIDES,
+                "default_sides": entertainment.DICE_DEFAULT,
+                "history": [{"sides": json.loads(r["payload"])["sides"],
+                             "value": json.loads(r["payload"])["value"],
+                             "ts": r["ts"]}
+                            for r in dice_rows[-10:]],
+            },
+        }
+
+    def horoscope_for_day(self, day: str) -> dict[str, Any]:
+        """Гороскоп на выбранный день; без даты рождения — подсказка
+        заполнить профиль."""
+        try:
+            d = date.fromisoformat(day)
+        except (TypeError, ValueError):
+            raise ValueError("day должен быть в формате YYYY-MM-DD")
+        prof = self.get_profile()
+        if not prof["set"]:
+            return {"available": False, "need_profile": True, "day": day}
+        h = entertainment.horoscope_for(prof["zodiac"]["sign"], d)
+        h["available"] = True
+        return h
+
+    def tarot_draw(self, card_id: int | None = None,
+                   random_pick: bool = False) -> dict[str, Any]:
+        """Расклад: пользователь выбирает карту из колоды или просит
+        случайную. Дневной лимит TAROT_DAILY_DRAWS."""
+        today = date.today()
+        used = len(self._fun_rows("tarot", today.isoformat()))
+        remaining = self.TAROT_DAILY_DRAWS - used
+        if remaining <= 0:
+            return {"ok": False, "limited": True, "remaining": 0,
+                    "rule": self.TAROT_RULE.format(
+                        limit=self.TAROT_DAILY_DRAWS)}
+        if random_pick:
+            card = entertainment.tarot_deck()[
+                random.SystemRandom().randrange(
+                    len(entertainment.tarot_deck()))]
+        else:
+            card = entertainment.tarot_card(
+                int(card_id)) if card_id is not None else None
+            if card is None:
+                raise ValueError("Неизвестная карта — выберите из колоды")
+        self._fun_add("tarot", today.isoformat(), {"card_id": card["id"]})
+        return {"ok": True, "card": card, "day": today.isoformat(),
+                "draws_today": used + 1, "remaining": remaining - 1,
+                "rule": self.TAROT_RULE.format(
+                    limit=self.TAROT_DAILY_DRAWS)}
+
+    def dice_roll(self, sides: int = entertainment.DICE_DEFAULT
+                  ) -> dict[str, Any]:
+        """Бросок кубика dN; дневной лимит DICE_DAILY_ROLLS общий
+        для всех типов кубиков."""
+        today = date.today()
+        used = len(self._fun_rows("dice", today.isoformat()))
+        remaining = self.DICE_DAILY_ROLLS - used
+        if remaining <= 0:
+            return {"ok": False, "limited": True, "remaining": 0,
+                    "rule": self.DICE_RULE.format(
+                        limit=self.DICE_DAILY_ROLLS)}
+        value = entertainment.roll_dice(int(sides))
+        self._fun_add("dice", today.isoformat(),
+                      {"sides": int(sides), "value": value})
+        return {"ok": True, "sides": int(sides), "value": value,
+                "day": today.isoformat(), "rolls_today": used + 1,
+                "remaining": remaining - 1,
+                "rule": self.DICE_RULE.format(
+                    limit=self.DICE_DAILY_ROLLS)}
 
     # ------------------------------------------------------------------
     # Адаптация и сброс

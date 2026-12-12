@@ -18,6 +18,8 @@
   <nav class="tabs">
     <button class="tab active" data-tab="console">Консоль</button>
     <button class="tab" data-tab="digest">Дайджест</button>
+    <button class="tab" data-tab="fun">Развлечения</button>
+    <button class="tab" data-tab="profile">Профиль</button>
     <button class="tab" data-tab="adaptation">Адаптация</button>
     <button class="tab" data-tab="settings">Настройки</button>
   </nav>
@@ -134,6 +136,95 @@
     <div class="page-head"><h2>Дайджест дня</h2>
       <span class="hint" id="digest-date"></span></div>
     <div class="digest-grid" id="digest-grid"></div>
+  </section>
+
+  <!-- ============ Развлечения ============ -->
+  <section id="tab-fun" class="tab-page">
+    <div class="page-head">
+      <h2>Развлечения</h2>
+      <span class="hint" id="fun-day"></span>
+    </div>
+    <p class="notice" id="fun-disclaimer" style="max-width:640px"></p>
+    <div class="fun-grid">
+      <div class="panel c-amber">
+        <h3>Установка дня</h3>
+        <div class="quote-text" id="fun-quote"></div>
+        <div class="hint" id="fun-quote-author"></div>
+      </div>
+      <div class="panel c-violet">
+        <h3>Гороскоп <span class="hint" style="display:inline">— развлечение</span></h3>
+        <div class="form-row" style="display:flex;gap:6px;align-items:center">
+          <input type="date" id="fun-horo-day">
+          <span class="hint" id="fun-horo-sign"></span>
+        </div>
+        <div id="fun-horo-body"></div>
+      </div>
+      <div class="panel c-cyan">
+        <h3>Карта Таро <span class="hint" style="display:inline">— развлечение</span></h3>
+        <p class="hint" id="tarot-rule"></p>
+        <div class="tarot-result hidden" id="tarot-result"></div>
+        <div class="form-row" style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn small primary" id="tarot-random">Вытянуть случайную</button>
+          <span class="hint" id="tarot-left"></span>
+        </div>
+        <details class="ev-details">
+          <summary>Выбрать карту из колоды (<span id="tarot-deck-n"></span>)</summary>
+          <div class="deck-grid" id="tarot-deck"></div>
+        </details>
+        <div class="subhead">Сегодняшние расклады</div>
+        <div id="tarot-history" class="hint"></div>
+      </div>
+      <div class="panel c-green">
+        <h3>Кубик <span class="hint" style="display:inline">— развлечение</span></h3>
+        <p class="hint" id="dice-rule"></p>
+        <div class="form-row" style="display:flex;gap:6px;align-items:center">
+          <select id="dice-sides"></select>
+          <button class="btn small primary" id="dice-roll">Бросить</button>
+          <span class="hint" id="dice-left"></span>
+        </div>
+        <div class="dice-result" id="dice-result">—</div>
+        <div class="subhead">История бросков</div>
+        <div id="dice-history" class="hint"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Профиль ============ -->
+  <section id="tab-profile" class="tab-page">
+    <div class="page-head"><h2>Профиль</h2></div>
+    <div class="set-grid">
+      <div class="panel c-violet">
+        <h3>Обо мне</h3>
+        <div class="form-row" style="display:flex;gap:8px;align-items:center">
+          <label style="font-size:13px">Дата рождения</label>
+          <input type="date" id="pf-birth">
+        </div>
+        <div id="pf-info"></div>
+        <div class="subhead">Интересы</div>
+        <p class="hint">Теги и свободные формулировки («машинное обучение»,
+        «настольные игры») — по ним лента новостей получает буст.</p>
+        <div class="kw-chips" id="pf-interests"></div>
+        <div class="form-row" style="display:flex;gap:6px;margin-top:8px">
+          <input type="text" id="pf-interest-in" placeholder="интерес…"
+                 style="flex:1" maxlength="60">
+          <button class="btn small" id="pf-interest-add">＋</button>
+        </div>
+        <div class="form-row" style="margin-top:12px">
+          <button class="btn small primary" id="pf-save">Сохранить профиль</button>
+          <span class="hint" id="pf-status"></span>
+        </div>
+      </div>
+      <div class="panel c-cyan">
+        <h3>Как это работает</h3>
+        <div class="kv"><span>Возраст и знак зодиака</span><b>считаются из даты рождения</b></div>
+        <div class="kv"><span>Гороскоп</span><b>по знаку, развлечение</b></div>
+        <div class="kv"><span>Интересы в ленте</span><b>+0.3 к оценке за совпадение (до +0.6)</b></div>
+        <div class="kv"><span>Хранение</span><b>в planner.db, входит в экспорт/импорт</b></div>
+        <p class="hint" style="margin-top:10px">При смене интересов лента
+        пересчитывается сразу — в карточке новости «Почему эта новость
+        выше» видно совпадение с интересами профиля.</p>
+      </div>
+    </div>
   </section>
 
   <!-- ============ Адаптация ============ -->
