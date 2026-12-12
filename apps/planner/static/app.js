@@ -112,7 +112,8 @@ function whyPhrase(w) {
   else base = FEATURE_WORDS[f] || f;
   return base;
 }
-const FEATURE_WORDS = { bias: "общий фон ваших интересов" };
+const FEATURE_WORDS = { bias: "общий фон ваших интересов",
+                        cold_start: "вы ещё не ставили оценок — порядок разведочный" };
 
 function avatarLetter(name) {
   const ch = (name || "?").trim().charAt(0).toUpperCase();

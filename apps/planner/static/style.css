@@ -400,9 +400,12 @@ td.num { text-align: right; }
 
 /* ---------- Адаптив ---------- */
 @media (max-width: 1150px) {
-  .console-grid { grid-template-columns: 1fr; height: auto; }
+  .console-grid { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .col { min-width: 0; }
+  .heat { overflow-x: auto; }
   .col-body { max-height: 520px; }
   .digest-grid, .ad-grid, .set-grid { grid-template-columns: 1fr; }
   .topbar { flex-wrap: wrap; height: auto; padding: 10px 14px; gap: 10px; }
+  .tabs { flex-wrap: wrap; }
   main { height: auto; }
 }
