@@ -7,11 +7,12 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from core.audio import AudioError, CloudRUAudio, TTS_VOICES
 from core.env import load_env_file
 from core.persona import TRAIT_LABELS
 
@@ -41,6 +42,12 @@ class SelectPresetRequest(BaseModel):
     keep_memory: bool = False
 
 
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    voice: str | None = None
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
+
+
 class UserCardUpdate(BaseModel):
     name: str | None = None
     city: str | None = None
@@ -50,7 +57,8 @@ class UserCardUpdate(BaseModel):
     notes: str | None = None
 
 
-def create_app(data_dir: str | Path | None = None) -> FastAPI:
+def create_app(data_dir: str | Path | None = None,
+               audio_client: CloudRUAudio | None = None) -> FastAPI:
     load_env_file()
 
     engine = CompanionEngine(
@@ -59,15 +67,18 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         followup_seconds=float(
             os.environ.get("COMPANION_FOLLOWUP_SECONDS", "480")),
     )
+    audio = audio_client or CloudRUAudio()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine.start_ticker()
         yield
         engine.stop_ticker()
+        await audio.close()
 
     app = FastAPI(title="Живой собеседник", lifespan=lifespan)
     app.state.engine = engine
+    app.state.audio = audio
 
     # ------------------------------------------------------------------
     # Статика
@@ -131,6 +142,53 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             async for chunk in engine.stream_reply(req.text):
                 yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
         return StreamingResponse(gen(), media_type="text/event-stream")
+
+    # ------------------------------------------------------------------
+    # Голос: STT (Whisper/GigaASR) + TTS (SaluteSpeech) через cloud.ru
+    # ------------------------------------------------------------------
+
+    # ~4.5 МБ — лимит тела serverless-запроса на Vercel.
+    MAX_AUDIO_BYTES = 4 * 1024 * 1024
+
+    @app.get("/api/voice/voices")
+    def voice_voices() -> dict:
+        return {
+            "available": not audio.offline,
+            "stt_model": audio.settings.stt_model,
+            "tts_model": audio.settings.tts_model,
+            "default_voice": "Bab-Freespeech",
+            "voices": [{"id": v, "label": label} for v, label in TTS_VOICES],
+        }
+
+    @app.post("/api/voice/transcribe")
+    async def voice_transcribe(file: UploadFile) -> dict:
+        data = await file.read(MAX_AUDIO_BYTES + 1)
+        if len(data) > MAX_AUDIO_BYTES:
+            raise HTTPException(
+                413, "Аудио слишком большое — говорите не дольше ~60 секунд")
+        if not data:
+            raise HTTPException(400, "Пустая аудиозапись")
+        try:
+            text = await audio.transcribe(
+                data,
+                filename=file.filename or "audio.webm",
+                content_type=file.content_type or "application/octet-stream",
+            )
+        except AudioError as e:
+            raise HTTPException(502, f"Распознавание недоступно: {e}") from e
+        return {"text": text}
+
+    @app.post("/api/voice/speak")
+    async def voice_speak(req: SpeakRequest) -> Response:
+        try:
+            wav = await audio.synthesize(req.text, req.voice, req.speed)
+        except AudioError as e:
+            raise HTTPException(502, f"Озвучка недоступна: {e}") from e
+        return Response(
+            content=wav,
+            media_type="audio/wav",
+            headers={"Content-Disposition": "inline; filename=speech.wav"},
+        )
 
     @app.get("/api/memory")
     def memory(limit: int = 300) -> dict:
