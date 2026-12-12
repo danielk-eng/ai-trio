@@ -42,6 +42,8 @@ document.querySelectorAll(".tab").forEach((b) =>
     if (b.dataset.tab === "adaptation") loadAdaptation();
     if (b.dataset.tab === "digest") loadDigest();
     if (b.dataset.tab === "settings") loadSettings();
+    if (b.dataset.tab === "profile") loadProfile();
+    if (b.dataset.tab === "fun") loadFun();
     if (b.dataset.tab === "console") loadAll();
   }));
 
@@ -96,6 +98,7 @@ let newsQ = "", newsSaved = false;
 /* Человеческие формулировки вместо весов бандита. */
 function whyPhrase(w) {
   const f = w.feature, neg = w.contrib < 0;
+  if (f === "profile") return w.label;   // готовая фраза от сервера
   let base;
   if (f.startsWith("topic:"))
     base = `тема «${f.slice(6)}» вам ${neg ? "не близка" : "интересна"}`;
@@ -697,6 +700,202 @@ const addKw = async (kind, sel) => {
 };
 $("#kw-mute-add").addEventListener("click", () => addKw("mute", "kw-mute-in"));
 $("#kw-fav-add").addEventListener("click", () => addKw("fav", "kw-fav-in"));
+
+/* ==================== ПРОФИЛЬ ==================== */
+let pfInterests = [];
+
+async function loadProfile() {
+  const p = await api("api/profile");
+  $("#pf-birth").value = p.birthdate || "";
+  pfInterests = p.interests || [];
+  renderPfInfo(p);
+  renderPfInterests();
+}
+
+function renderPfInfo(p) {
+  const el = $("#pf-info");
+  if (p.set) {
+    el.innerHTML = `<div class="kv"><span>Возраст</span><b>${p.age} лет</b></div>
+      <div class="kv"><span>Знак зодиака</span><b>${esc(p.zodiac.sign)} (${esc(p.zodiac.period)})</b></div>`;
+  } else {
+    el.innerHTML = `<p class="hint">Профиль не заполнен — укажите дату
+      рождения, чтобы видеть возраст, знак зодиака и гороскоп.</p>`;
+  }
+}
+
+function renderPfInterests() {
+  $("#pf-interests").innerHTML = pfInterests.map((w, i) =>
+    `<span class="kw-chip fav">${esc(w)}
+       <button data-i="${i}">✕</button></span>`).join("")
+    || `<span class="hint">пока пусто</span>`;
+  $("#pf-interests").querySelectorAll("[data-i]").forEach((b) =>
+    b.addEventListener("click", () => {
+      pfInterests.splice(+b.dataset.i, 1);
+      renderPfInterests();
+    }));
+}
+
+$("#pf-interest-add").addEventListener("click", () => {
+  const inp = $("#pf-interest-in");
+  const w = inp.value.trim();
+  if (w && pfInterests.length < 30 &&
+      !pfInterests.some((x) => x.toLowerCase() === w.toLowerCase())) {
+    pfInterests.push(w.slice(0, 60));
+    inp.value = "";
+    renderPfInterests();
+  }
+});
+$("#pf-interest-in").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("#pf-interest-add").click(); }
+});
+
+$("#pf-save").addEventListener("click", async () => {
+  const birth = $("#pf-birth").value;
+  if (!birth) { $("#pf-status").textContent = "Укажите дату рождения"; return; }
+  try {
+    const p = await api("api/profile", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ birthdate: birth, interests: pfInterests }) });
+    $("#pf-status").textContent = "Сохранено.";
+    renderPfInfo(p);
+    loadNews();          // лента пересчитывается с новыми интересами
+  } catch (e) {
+    $("#pf-status").textContent = "Ошибка: " + e.message;
+  }
+});
+
+/* ==================== РАЗВЛЕЧЕНИЯ ==================== */
+let funData = null;
+
+async function loadFun() {
+  const [f] = await Promise.all([api("api/fun")]);
+  funData = f;
+  $("#fun-day").textContent = f.day;
+  $("#fun-disclaimer").textContent = f.disclaimer;
+  $("#fun-quote").textContent = "«" + f.quote.text + "»";
+  $("#fun-quote-author").textContent = "— " + f.quote.author;
+  renderHoro(f.horoscope);
+  renderTarot(f);
+  renderDice(f);
+  loadHoroDay();
+}
+
+function renderHoro(h) {
+  const body = $("#fun-horo-body");
+  if (h.available) {
+    $("#fun-horo-sign").textContent = "";
+    body.innerHTML = `<p style="font-size:14px;line-height:1.6">${esc(h.text)}</p>`;
+  } else {
+    body.innerHTML = `<p class="hint">Гороскоп строится по знаку зодиака
+      из профиля. <a href="#" id="horo-to-profile">Заполнить профиль</a></p>`;
+    $("#horo-to-profile")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      document.querySelector('.tab[data-tab="profile"]').click();
+    });
+  }
+}
+
+async function loadHoroDay() {
+  const day = $("#fun-horo-day").value || (funData && funData.day) || "";
+  if (!day) return;
+  $("#fun-horo-day").value = day;
+  try {
+    const h = await api("api/fun/horoscope?day=" + day);
+    if (h.available) {
+      const sign = await api("api/profile");
+      $("#fun-horo-sign").textContent = sign.set
+        ? `знак: ${sign.zodiac.sign} · ${day}` : "";
+      $("#fun-horo-body").innerHTML =
+        `<p style="font-size:14px;line-height:1.6">${esc(h.text)}</p>`;
+    } else {
+      renderHoro(h);
+    }
+  } catch (e) {
+    $("#fun-horo-body").innerHTML = `<p class="hint">Ошибка: ${esc(e.message)}</p>`;
+  }
+}
+$("#fun-horo-day").addEventListener("change", loadHoroDay);
+
+function renderTarot(f) {
+  const t = f.tarot;
+  $("#tarot-rule").textContent = t.rule;
+  $("#tarot-left").textContent = `осталось раскладов сегодня: ${t.remaining}/${t.limit}`;
+  $("#tarot-deck-n").textContent = t.deck_size;
+  $("#tarot-random").disabled = t.remaining <= 0;
+  // колода — выбирается кликом
+  $("#tarot-deck").innerHTML = "";
+  fetch("api/fun/deck").then((r) => r.json()).then((d) => {
+    for (const c of d.cards) {
+      const b = document.createElement("button");
+      b.className = "deck-card";
+      b.textContent = c.name;
+      b.title = c.arcana === "major" ? "Старший аркан" : c.suit;
+      b.disabled = t.remaining <= 0;
+      b.addEventListener("click", () => tarotPick(c.id));
+      $("#tarot-deck").appendChild(b);
+    }
+  }).catch(() => {});
+  // история раскладов дня
+  const hist = t.draws || [];
+  $("#tarot-history").innerHTML = hist.length
+    ? hist.map((d, i) =>
+        `<div>№${i + 1}: ${d.card ? esc(d.card.name) : "#" + d.card_id}</div>`).join("")
+    : "раскладов сегодня ещё не было";
+}
+
+async function tarotPick(cardId) {
+  try {
+    const r = await post("api/fun/tarot", cardId == null
+      ? { random: true } : { card_id: cardId });
+    if (!r.ok) {
+      newsStatus(r.rule || "Лимит исчерпан");
+      loadFun();
+      return;
+    }
+    const c = r.card;
+    const box = $("#tarot-result");
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="tarot-card">
+        <div class="tarot-name">${esc(c.name)}</div>
+        <div class="tarot-sub">${c.arcana === "major" ? "Старший аркан" : esc(c.suit)}</div>
+        <div class="tarot-meaning">${esc(c.meaning)}</div>
+      </div>
+      <div class="hint">осталось раскладов: ${r.remaining} · ${esc(r.rule)}</div>`;
+    loadFun();
+  } catch (e) { alert("Таро: " + e.message); }
+}
+$("#tarot-random").addEventListener("click", () => tarotPick(null));
+
+function renderDice(f) {
+  const d = f.dice;
+  $("#dice-rule").textContent = d.rule;
+  $("#dice-left").textContent = `осталось бросков: ${d.remaining}/${d.limit}`;
+  $("#dice-roll").disabled = d.remaining <= 0;
+  const sel = $("#dice-sides");
+  if (!sel.options.length) {
+    for (const s of d.sides_options)
+      sel.add(new Option("d" + s, s));
+    sel.value = d.default_sides;
+  }
+  $("#dice-history").innerHTML = d.history.length
+    ? d.history.map((h) =>
+        `<div>d${h.sides} → <b>${h.value}</b> · ${fmtTime(h.ts)}</div>`).join("")
+    : "бросков сегодня ещё не было";
+}
+
+$("#dice-roll").addEventListener("click", async () => {
+  try {
+    const r = await post("api/fun/dice",
+                         { sides: +$("#dice-sides").value });
+    if (!r.ok) { newsStatus(r.rule || "Лимит исчерпан"); loadFun(); return; }
+    const el = $("#dice-result");
+    el.textContent = r.value;
+    el.classList.remove("dice-pop");
+    void el.offsetWidth;
+    el.classList.add("dice-pop");
+    loadFun();
+  } catch (e) { alert("Кубик: " + e.message); }
+});
 
 /* ==================== init ==================== */
 function loadAll() { loadNews(); loadDay(); loadHabits(); }

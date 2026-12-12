@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from core.env import load_env_file
 
+from . import entertainment
 from .engine import PlannerEngine
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -69,6 +70,20 @@ class KeywordIn(BaseModel):
 
 class OpmlIn(BaseModel):
     opml: str = Field(min_length=10, max_length=2_000_000)
+
+
+class ProfileIn(BaseModel):
+    birthdate: str = Field(min_length=8, max_length=12)
+    interests: list[str] = Field(default_factory=list, max_length=30)
+
+
+class TarotIn(BaseModel):
+    card_id: int | None = None
+    random: bool = False
+
+
+class DiceIn(BaseModel):
+    sides: int = 20
 
 
 def create_app(data_dir: str | Path | None = None) -> FastAPI:
@@ -179,6 +194,51 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.delete("/api/keywords/{keyword_id}")
     def keywords_delete(keyword_id: int) -> dict:
         return engine.delete_keyword(keyword_id)
+
+    # ---------------- Профиль ----------------
+
+    @app.get("/api/profile")
+    def profile_get() -> dict:
+        return engine.get_profile()
+
+    @app.put("/api/profile")
+    def profile_put(req: ProfileIn) -> dict:
+        try:
+            return engine.set_profile(req.birthdate, req.interests)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    # ---------------- Развлечения ----------------
+
+    @app.get("/api/fun")
+    def fun() -> dict:
+        return engine.fun_overview()
+
+    @app.get("/api/fun/deck")
+    def fun_deck() -> dict:
+        return {"cards": entertainment.tarot_deck(),
+                "size": len(entertainment.tarot_deck())}
+
+    @app.get("/api/fun/horoscope")
+    def fun_horoscope(day: str) -> dict:
+        try:
+            return engine.horoscope_for_day(day)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/api/fun/tarot")
+    def fun_tarot(req: TarotIn) -> dict:
+        try:
+            return engine.tarot_draw(req.card_id, req.random)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/api/fun/dice")
+    def fun_dice(req: DiceIn) -> dict:
+        try:
+            return engine.dice_roll(req.sides)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
 
     # ---------------- Календарь ----------------
 
