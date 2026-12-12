@@ -284,7 +284,8 @@ class PlannerEngine:
             self._insert_event("Планёрка с командой", at(tomorrow, 10, 0),
                                duration=1800, notes="демо"),
             self._insert_event("Английский — онлайн", at(today, 18, 30),
-                               duration=3600, repeat=[0, 2, 4],
+                               duration=3600,
+                               repeat=sorted({0, 2, 4, today.weekday()}),
                                notes="демо"),
         ]
         self.memory.add(
@@ -584,6 +585,10 @@ class PlannerEngine:
                     "label": FEATURE_LABELS.get(f, f),
                     "contrib": round(c, 3)}
                    for f, c in self.bandit.explain(feats)[:3]]
+            if not why:
+                why = [{"feature": "cold_start",
+                        "label": "лента ещё не знает ваших оценок",
+                        "contrib": round(bonus, 3)}]
             items.append({
                 "id": r["id"], "ids": [r["id"]],
                 "title": r["title"], "link": r["link"],

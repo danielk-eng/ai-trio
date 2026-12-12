@@ -40,7 +40,8 @@ TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "спорт": (
         "футбол", "хоккей", "матч", "гол", "чемпион", "олимп", "теннис",
         "баскетбол", "спорт", "турнир", "sport", "match", "league",
-        "football", "hockey", "tennis",
+        "football", "hockey", "tennis", "boxing", "rugby", "cricket",
+        "volleyball", "badminton", "marathon", "olympics",
     ),
     "культура": (
         "фильм", "кино", "книг", "музык", "театр", "выставк", "сериал",
