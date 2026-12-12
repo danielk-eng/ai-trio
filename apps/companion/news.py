@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from apps.planner import feeds
+from core.feedparse import parse_feed
 
 GOOGLE_RSS = "https://news.google.com/rss/search"
 FETCH_TIMEOUT = 8.0
@@ -101,7 +101,7 @@ async def fetch_google_news(query: str,
             headers={"User-Agent": USER_AGENT}) as http:
         resp = await http.get(url)
         resp.raise_for_status()
-    arts = feeds.parse_feed(resp.content, source="Google News")
+    arts = parse_feed(resp.content, source="Google News")
     out: list[dict[str, Any]] = []
     for a in arts[:MAX_ITEMS]:
         out.append({
