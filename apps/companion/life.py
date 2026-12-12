@@ -7,9 +7,13 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import random
 import time
+import zlib
 from dataclasses import dataclass
+
+from core.text import is_female_name
 
 # (час_начала, час_конца, метка 3-е лицо, метка 1-е лицо, ключ пула событий)
 SCHEDULE: list[tuple[int, int, str, str, str]] = [
@@ -120,3 +124,161 @@ def proactive_text(event: LifeEvent, name: str) -> str:
         return (f"Привет! {event.text} — "
                 "делюсь радостью, не могу молчать.")
     return f"Кстати, {event.text.lower()}. Просто делюсь, как дела."
+
+
+# ----------------------------------------------------------------------
+# Истории: событие живёт 3 дня — начало → развитие → финал.
+#
+# Старт дня детерминирован хешем даты (~25% дней начинают историю);
+# продолжения вычисляются из даты старта, поэтому цепочка
+# воспроизводима и не противоречит сама себе.
+# ----------------------------------------------------------------------
+
+# Шаблоны в женской форме — genderize() в движке приводит к мужской.
+STORY_TEMPLATES: list[dict] = [
+    {
+        "key": "заказ",
+        "details": ["иллюстрация для обложки книги",
+                    "сайт для пекарни у дома",
+                    "открытки к городскому празднику"],
+        "texts": [
+            "Взяла новый заказ — {d}",
+            "Продолжаю работать над заказом — {d}",
+            "Доделала заказ — {d}, отправила клиенту и жду фидбэк",
+        ],
+    },
+    {
+        "key": "сериал",
+        "details": ["детектив с закрученным сюжетом",
+                    "советский фильм из подборки",
+                    "сериал, который все обсуждают"],
+        "texts": [
+            "Нашла сериал, который затягивает — {d}",
+            "Досматриваю сериал — {d}, уже не могу оторваться",
+            "Досмотрела сериал до конца — {d}, финал оказался тёплым",
+        ],
+    },
+    {
+        "key": "дача",
+        "details": ["рассада на балконе",
+                    "грядки у дачи",
+                    "цветы в кадках"],
+        "texts": [
+            "Занялась огородом — {d}",
+            "Поливаю и пропалываю — {d}, всё идёт своим чередом",
+            "Урожай/цветение — {d}, результат радует",
+        ],
+    },
+    {
+        "key": "друг",
+        "details": ["встреча в старом кафе",
+                    "совместный поход в музей",
+                    "прогулка вдоль набережной"],
+        "texts": [
+            "Договорилась с другом о встрече — {d}",
+            "Встретилась с другом — {d}, разговор затянулся допоздна",
+            "Встреча удалась — {d}, договорились увидеться снова",
+        ],
+    },
+    {
+        "key": "навык",
+        "details": ["акварельная техника",
+                    "вяжем узор по видео",
+                    "игра на укулеле по табам"],
+        "texts": [
+            "Решила освоить новое — {d}",
+            "Продолжаю учиться — {d}, прогресс заметен",
+            "Получилось! — {d}, теперь это моё",
+        ],
+    },
+    {
+        "key": "квартира",
+        "details": ["перестановка мебели",
+                    "новые шторы и подушки",
+                    "полка для растений"],
+        "texts": [
+            "Занялась уютом в комнате — {d}",
+            "Продолжаю обустраивать комнату — {d}",
+            "Комната стала заметно уютнее — {d}",
+        ],
+    },
+]
+_TEMPLATE_BY_KEY = {t["key"]: t for t in STORY_TEMPLATES}
+
+# История стартует, если seed дня % 4 == 0 (~25% дней).
+_STORY_START_MOD = 4
+
+
+def _day_iso(ts: float) -> str:
+    return _dt.datetime.fromtimestamp(ts).date().isoformat()
+
+
+def story_for_day(ts: float) -> dict | None:
+    """История дня: {stage: 0|1|2, day: день старта, template: key}.
+
+    stage 0 — завязка (в этот день история началась),
+    1 — развитие (день после старта), 2 — финал (второй день).
+    """
+    day = _dt.datetime.fromtimestamp(ts).date()
+    seed = zlib.crc32(day.isoformat().encode())
+    if seed % _STORY_START_MOD == 0:
+        tpl = STORY_TEMPLATES[seed % len(STORY_TEMPLATES)]
+        return {"stage": 0, "day": day.isoformat(), "template": tpl["key"]}
+    for back, stage in ((1, 1), (2, 2)):
+        prev = (day - _dt.timedelta(days=back)).isoformat()
+        pseed = zlib.crc32(prev.encode())
+        if pseed % _STORY_START_MOD == 0:
+            tpl = STORY_TEMPLATES[pseed % len(STORY_TEMPLATES)]
+            return {"stage": stage, "day": prev, "template": tpl["key"]}
+    return None
+
+
+def story_text(story: dict) -> str:
+    """Читаемая фраза события истории (женская форма, см. genderize)."""
+    tpl = _TEMPLATE_BY_KEY[story["template"]]
+    dseed = zlib.crc32((story["day"] + "|" + tpl["key"]).encode())
+    detail = tpl["details"][dseed % len(tpl["details"])]
+    return tpl["texts"][story["stage"]].format(d=detail)
+
+
+def story_proactive(story: dict) -> str:
+    """Proactive-реплика о ходе истории."""
+    text = story_text(story)
+    if story["stage"] == 0:
+        return (f"У меня новая история: {text[0].lower()}{text[1:]}. "
+                "Расскажу, если интересно.")
+    if story["stage"] == 1:
+        return (f"Продолжение истории: {text[0].lower()}{text[1:]}. "
+                "Следи за развитием событий.")
+    return (f"Финал истории: {text[0].lower()}{text[1:]}. "
+            "Вот такие у меня будни.")
+
+
+# ----------------------------------------------------------------------
+# Друзья: одно микро-событие в день, детерминированно по дате.
+# (глагол, женская форма, женская форма, новость) — выбирается по имени.
+# ----------------------------------------------------------------------
+
+FRIEND_EVENTS: list[tuple[str, str, str]] = [
+    ("сдал", "сдала", "экзамен на отлично — теперь хвастается"),
+    ("приехал", "приехала", "в город — зовёт на кофе"),
+    ("выиграл", "выиграла", "турнир по настольной игре"),
+    ("начал", "начала", "новую работу — в восторге"),
+    ("познакомился", "познакомилась", "с интересным человеком"),
+    ("закончил", "закончила", "ремонт в квартире — наводит порядок"),
+    ("собрал", "собрала", "команду на хакатон"),
+    ("вырастил", "вырастила", "рассаду, которая пошла в рост"),
+]
+
+
+def friend_event_for_day(friends: list[dict], ts: float) -> str | None:
+    """Новость о друге на день: «Марк сдал экзамен…». None — нет друзей."""
+    names = [f.get("name", "") for f in friends or [] if f.get("name")]
+    if not names:
+        return None
+    day = _day_iso(ts)
+    seed = zlib.crc32((day + "|friends").encode())
+    name = names[seed % len(names)]
+    verb_m, verb_f, news = FRIEND_EVENTS[(seed >> 8) % len(FRIEND_EVENTS)]
+    verb = verb_f if is_female_name(name) else verb_m
+    return f"{name} {verb} {news}"

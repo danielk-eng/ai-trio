@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from core.audio import AudioError, CloudRUAudio, TTS_VOICES
 from core.env import load_env_file
-from core.persona import TRAIT_LABELS
+from core.persona import TRAIT_LABELS, clean_friends
 
 from .engine import CompanionEngine, MILESTONES
 from . import presets
@@ -31,6 +31,9 @@ class PersonaUpdate(BaseModel):
     traits: dict[str, float] | None = None
     speech_style: str | None = None
     bio: str | None = None
+    city: str | None = None
+    country: str | None = None
+    friends: list[dict] | None = None
 
 
 class PinRequest(BaseModel):
@@ -279,6 +282,10 @@ def create_app(data_dir: str | Path | None = None,
         engine.adaptation.reset(signal="сброс через UI")
         return {"ok": True, "current": engine.adaptation.get_all()}
 
+    @app.get("/api/city-news")
+    async def city_news(refresh: bool = False) -> dict:
+        return await engine.city_news(refresh=refresh)
+
     @app.get("/api/persona")
     def persona_get() -> dict:
         return {"persona": engine.persona.to_dict(),
@@ -295,6 +302,12 @@ def create_app(data_dir: str | Path | None = None,
             card.speech_style = req.speech_style
         if req.bio is not None:
             card.bio = req.bio
+        if req.city is not None:
+            card.city = req.city.strip()[:120]
+        if req.country is not None:
+            card.country = req.country.strip()[:120]
+        if req.friends is not None:
+            card.friends = clean_friends(req.friends)
         engine.save_persona(card)
         return {"ok": True, "persona": card.to_dict()}
 

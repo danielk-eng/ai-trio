@@ -20,7 +20,7 @@ from core.memory import MemoryRecord, MemoryStream
 from core.persona import EmotionalState, PersonaCard
 from core.text import lexical_sentiment, is_female_name, genderize
 
-from . import life, presets, profile
+from . import life, news, presets, profile
 
 DATA_DIR = Path(__file__).parent / "data"
 
@@ -70,6 +70,14 @@ _SLEEPY_LINES = [
     "я отрубилась на ночь… вижу сообщение, отвечу утром.",
 ]
 
+# Лента новостей города: TTL кэша и «новостные» реплики пользователя.
+NEWS_TTL = 30 * 60
+_NEWS_INTENT_RE = re.compile(
+    r"новост|что\s+(?:нового\s+в|случилось|происходит|в\s+городе|в\s+стране|"
+    r"там\s+у\s+тебя)|свежие\s+события|что\s+по\s+новостям|"
+    r"городские\s+новости|что\s+в\s+мо[её]м\s+городе",
+    re.IGNORECASE)
+
 _FOLLOWUP_LINES = {
     "close": [
         "Ты пропал — я уже начала скучать. Как ты там?",
@@ -113,6 +121,17 @@ CREATE TABLE IF NOT EXISTS diary (
     day TEXT NOT NULL,
     ts REAL NOT NULL,
     text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guid TEXT NOT NULL UNIQUE,
+    ts REAL NOT NULL,
+    fetched REAL NOT NULL,
+    title TEXT NOT NULL,
+    link TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    demo INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -172,7 +191,8 @@ class CompanionEngine:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         for col, ddl in (("kind", "TEXT NOT NULL DEFAULT 'chat'"),
-                         ("mood", "TEXT NOT NULL DEFAULT ''")):
+                         ("mood", "TEXT NOT NULL DEFAULT ''"),
+                         ("news", "TEXT NOT NULL DEFAULT ''")):
             try:  # миграция старых баз
                 self._conn.execute(
                     f"ALTER TABLE messages ADD COLUMN {col} {ddl}")
@@ -413,6 +433,7 @@ class CompanionEngine:
         self._sleep_cycle(now)
         self._diary_check(now)
         self._maybe_follow_up(now)
+        self._daily_story_check(now)
         return events[-12:]
 
     # ------------------------------------------------------------------
@@ -546,12 +567,185 @@ class CompanionEngine:
             pending=True, kind="followup")
         self._meta_set("last_followup_ts", str(now))
 
+    # ------------------------------------------------------------------
+    # Истории и друзья: одно «жизненное» событие в день
+    # ------------------------------------------------------------------
+
+    def _daily_story_check(self, now: float) -> None:
+        """Раз в день: история с развитием (3 дня) + новость о друге.
+
+        Всё детерминировано по дате — повторные прогоны и догонка
+        пропущенных дней дают тот же результат.
+        """
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        if self._meta_get("story_day") == today:
+            return
+        self._meta_set("story_day", today)
+        day_seed = zlib.crc32(today.encode())
+        initiative = self.adaptation.get("initiative")
+        story = life.story_for_day(now)
+        if story:
+            self.memory.add(
+                f"[жизнь] {genderize(life.story_text(story), feminine=self._fem())}",
+                type="life", importance=5, ts=now)
+            # Пишем первым про завязку всегда, про развитие/финал —
+            # по инициативе.
+            if story["stage"] == 0 or \
+                    random.Random(day_seed ^ story["stage"]).random() \
+                    < initiative * 0.6:
+                self._add_message(
+                    "character",
+                    genderize(life.story_proactive(story),
+                              feminine=self._fem()),
+                    pending=True, kind="story", mood=self._mood_bucket())
+        friend_ev = life.friend_event_for_day(self.persona.friends, now)
+        if friend_ev:
+            self.memory.add(f"[жизнь] {friend_ev}", type="life",
+                            importance=4, ts=now)
+            if random.Random(day_seed ^ 0xF4E4).random() \
+                    < initiative * 0.5:
+                self._add_message(
+                    "character",
+                    genderize(
+                        f"Кстати, новости от моих: "
+                        f"{friend_ev[0].lower()}{friend_ev[1:]}. "
+                        "Держу в курсе.",
+                        feminine=self._fem()),
+                    pending=True, kind="story", mood=self._mood_bucket())
+
+    # ------------------------------------------------------------------
+    # Новости города/страны персонажа (Google News RSS + кэш в SQLite)
+    # ------------------------------------------------------------------
+
+    def _news_place(self) -> tuple[str, str]:
+        """Город и страна для ленты: персонаж → карточка пользователя."""
+        card = self.user_card()
+        city = (self.persona.city or "").strip() \
+            or str(card.get("city") or "").strip()
+        country = (self.persona.country or "").strip() \
+            or str(card.get("country") or "").strip() or "Россия"
+        return city, country
+
+    def news_items(self, limit: int = 30) -> list[dict[str, Any]]:
+        """Кэшированные новости; пустой кэш → демо-лента (demo=1)."""
+        rows = self._conn.execute(
+            "SELECT guid, title, link, source, summary, ts, demo FROM news "
+            "ORDER BY ts DESC, id DESC LIMIT ?", (limit,)).fetchall()
+        items = [dict(r) for r in rows]
+        if items:
+            return items
+        return news.demo_items(limit=limit)
+
+    async def refresh_city_news(self, force: bool = False
+                                ) -> list[dict[str, Any]]:
+        """Обновляет кэш ленты по TTL/смене города; возвращает новости.
+
+        Офлайн-режим LLM → только демо-лента (сети нет). Сетевая ошибка
+        → сохраняем старый кэш; при полностью пустом кэше — демо.
+        """
+        city, country = self._news_place()
+        qkey = f"{city}|{country}"
+        now = time.time()
+        if (not force
+                and self._meta_get("news_query") == qkey
+                and now - float(self._meta_get("news_fetched_at") or 0)
+                < NEWS_TTL):
+            return self.news_items()
+        self._meta_set("news_fetched_at", str(now))
+        self._meta_set("news_query", qkey)
+        if self.llm.offline:
+            return self.news_items()
+        queries: list[str] = []
+        if city:
+            queries.append(city)
+        if country.lower() != city.lower():
+            queries.append(country)
+        if not queries:
+            queries.append("Россия")
+        items: list[dict[str, Any]] = []
+        for q in queries:
+            try:
+                items = await news.fetch_google_news(q)
+            except Exception:
+                items = []
+            if items:
+                break
+        if items:
+            self._conn.execute("DELETE FROM news WHERE demo=1")
+            for it in items:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO news"
+                    "(guid, ts, fetched, title, link, source, summary, demo)"
+                    " VALUES (?,?,?,?,?,?,?,0)",
+                    (it["guid"], it.get("published") or now, now,
+                     it["title"], it.get("link", ""),
+                     it.get("source", ""), it.get("summary", "")))
+            self._conn.commit()
+        return self.news_items()
+
+    async def city_news(self, refresh: bool = False) -> dict[str, Any]:
+        """Ответ /api/city-news: лента + контекст места."""
+        city, country = self._news_place()
+        items = await self.refresh_city_news(force=refresh)
+        return {"city": city, "country": country, "items": items,
+                "fetched_at": float(self._meta_get("news_fetched_at")
+                                    or 0),
+                "ttl": NEWS_TTL}
+
+    async def maybe_post_news(self) -> None:
+        """Proactive: персонаж может сама поднять свежую новость.
+
+        Только реальные (не демо) новости, один раз на заголовок,
+        вероятность зависит от инициативы.
+        """
+        if self._asleep():
+            return
+        items = await self.refresh_city_news()
+        fresh = [i for i in items if not i.get("demo")]
+        if not fresh:
+            return
+        top = fresh[0]
+        key = str(top.get("guid") or top["title"])
+        if self._meta_get("news_posted") == key:
+            return
+        self._meta_set("news_posted", key)
+        rng = random.Random(zlib.crc32(key.encode()))
+        if rng.random() > 0.45 + self.adaptation.get("initiative") * 0.35:
+            return
+        city, _ = self._news_place()
+        place = f" в {city}" if city else ""
+        src = f" — {top['source']}" if top.get("source") else ""
+        text = (f"Видела новость{place}: «{top['title']}»{src}. "
+                "Могу рассказать подробнее, если интересно.")
+        mid = self._add_message(
+            "character",
+            genderize(text, feminine=self._fem()),
+            pending=True, kind="news", mood=self._mood_bucket())
+        self._attach_news(mid, [top])
+
+    @staticmethod
+    def _news_payload(items: list[dict[str, Any]]) -> str:
+        slim = [{"title": i.get("title", ""), "source": i.get("source", ""),
+                 "link": i.get("link", ""),
+                 "summary": i.get("summary", "")[:300]}
+                for i in items[:8]]
+        return json.dumps(slim, ensure_ascii=False)
+
+    def _attach_news(self, message_id: int,
+                     items: list[dict[str, Any]]) -> None:
+        """Привязывает карточки новостей к сообщению в истории."""
+        self._conn.execute(
+            "UPDATE messages SET news=? WHERE id=?",
+            (self._news_payload(items), message_id))
+        self._conn.commit()
+
     def start_ticker(self) -> None:
         async def _loop() -> None:
             while True:
                 await asyncio.sleep(self.tick_seconds)
                 try:
                     self.catch_up()
+                    await self.maybe_post_news()
                 except Exception:
                     pass
         self._ticker = asyncio.create_task(_loop())
@@ -583,14 +777,14 @@ class CompanionEngine:
 
     def history(self, limit: int = 200) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT id, ts, role, text, pending, kind, mood FROM messages "
-            "ORDER BY ts, id LIMIT ?", (limit,)).fetchall()
+            "SELECT id, ts, role, text, pending, kind, mood, news "
+            "FROM messages ORDER BY ts, id LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
     def pending_messages(self) -> list[dict[str, Any]]:
         """Непрочитанные сообщения персонажа; помечаются доставленными."""
         rows = self._conn.execute(
-            "SELECT id, ts, role, text, kind, mood FROM messages "
+            "SELECT id, ts, role, text, kind, mood, news FROM messages "
             "WHERE pending=1 ORDER BY ts").fetchall()
         ids = [r["id"] for r in rows]
         if ids:
@@ -877,6 +1071,16 @@ class CompanionEngine:
         p, e = self.persona, self.emotion
         activity = self.current_activity()
         verbosity = self.adaptation.get("verbosity")
+        place = self.persona.place()
+        place_line = (f"Место жительства: {place}.\n" if place else "")
+        friends = self.persona.friends
+        friends_line = ""
+        if friends:
+            fl = "; ".join(
+                f"{f['name']} ({f.get('role') or 'друг'}, "
+                f"{f.get('relation') or 'приятель'})"
+                for f in friends)
+            friends_line = f"Друзья: {fl}. Упоминай их естественно.\n"
         length_hint = ("отвечай развёрнуто, 3-5 предложений"
                        if verbosity > 0.65 else
                        "отвечай кратко, 1-2 предложения"
@@ -899,9 +1103,21 @@ class CompanionEngine:
         style_block = ("\nСтиль общения (накопленный профиль):\n"
                        + "\n".join(f"- {d}" for d in style_dirs) + "\n"
                        if style_dirs else "")
+        news_items = self.news_items(5)
+        news_block = ""
+        if news_items:
+            nl = "\n".join(
+                f"- «{n['title']}» — {n.get('source') or 'источник'}"
+                for n in news_items)
+            news_block = (
+                f"Свежие новости{(' ' + place) if place else ''} "
+                f"(лента города):\n{nl}\n"
+                "Можешь обсуждать их в своём стиле, комментировать "
+                "эмоционально и называть источник.\n")
         return (
             f"Ты — живой персонаж-собеседник, не ассистент.\n"
             f"Имя: {p.name}\n"
+            f"{place_line}{friends_line}"
             f"Биография: {p.bio}\n"
             f"Характер: {p.style_instructions()}.\n"
             f"Стиль речи: {p.speech_style}.\n"
@@ -912,6 +1128,7 @@ class CompanionEngine:
             f"Отношения с собеседником: {self._relationship_label()} "
             f"(уровень {self.adaptation.get('relationship_level'):.2f}).\n"
             f"{style_block}"
+            f"{news_block}"
             f"Воспоминания о собеседнике и прошлых разговорах:\n{mem_lines}\n"
             f"Правила: отвечай по-русски, живо, как человек в мессенджере; "
             f"{length_hint}; учитывай настроение и занятие; можешь "
@@ -921,6 +1138,7 @@ class CompanionEngine:
     async def _prepare_turn(self, text: str) -> tuple[float, list[dict]]:
         """Общая «пред-работа» хода: жизнь, эмоции, факты, промпт."""
         self.catch_up()
+        await self.refresh_city_news()
         self._meta_set("last_user_ts", str(time.time()))
         sentiment = await self.estimate_sentiment(text)
         reactivity = self.adaptation.get("emotional_reactivity")
@@ -949,13 +1167,18 @@ class CompanionEngine:
                            reply: str, offline: bool,
                            *, kind: str = "chat",
                            bubbles: list[str] | None = None,
+                           news_items: list[dict[str, Any]] | None = None,
                            ) -> dict[str, Any]:
         """Запись хода, сигналы адаптации, периодическая рефлексия."""
         self._add_message("user", text)
         mood = self._mood_bucket()
         bubbles = bubbles if bubbles is not None else [reply]
+        last_mid = None
         for b in bubbles:
-            self._add_message("character", b, kind=kind, mood=mood)
+            last_mid = self._add_message("character", b, kind=kind,
+                                         mood=mood)
+        if news_items and last_mid is not None:
+            self._attach_news(last_mid, news_items)
         self.memory.add(f"Я ответила: {reply[:150]}", type="dialog",
                         importance=3)
         self._adapt_from_message(text, sentiment)
@@ -970,7 +1193,13 @@ class CompanionEngine:
                 "offline": offline,
                 "sentiment": round(sentiment, 3),
                 "emotion": self.emotion.to_dict(),
-                "reflection": reflection}
+                "reflection": reflection,
+                "news": [
+                    {"title": i.get("title", ""),
+                     "source": i.get("source", ""),
+                     "link": i.get("link", ""),
+                     "summary": i.get("summary", "")[:300]}
+                    for i in (news_items or [])[:8]]}
 
     def _enqueue_night(self, text: str) -> None:
         raw = self._meta_get("night_queue")
@@ -992,17 +1221,33 @@ class CompanionEngine:
         self._enqueue_night(text)
         return out
 
+    def _llm_failure_reply(self, text: str) -> str:
+        """Ответ при сбое внешнего LLM: переписка не теряется,
+        персонаж вежливо сообщает о связи."""
+        return genderize(
+            "Ой, связь с моей «головой» сейчас барахлит — "
+            "но я запомнила, что ты написал, и отвечу, "
+            "как только восстановлюсь. Повтори, если срочно.",
+            feminine=self._fem())
+
     async def handle_message(self, text: str) -> dict[str, Any]:
         """Полный цикл ответа на сообщение пользователя."""
         if self._asleep():
             return await self._sleepy_reply(text)
         sentiment, messages = await self._prepare_turn(text)
-        resp = await self.llm.chat(messages, temperature=0.8,
-                                   max_tokens=400)
-        reply = resp.content.strip()
-        return await self._finish_turn(text, sentiment, reply,
-                                       resp.offline,
-                                       bubbles=split_bubbles(reply))
+        try:
+            resp = await self.llm.chat(messages, temperature=0.8,
+                                       max_tokens=400)
+            reply = resp.content.strip()
+            offline = resp.offline
+        except Exception:
+            reply = self._llm_failure_reply(text)
+            offline = True
+        news_hit = bool(_NEWS_INTENT_RE.search(text))
+        news_items = self.news_items(8) if news_hit else None
+        return await self._finish_turn(text, sentiment, reply, offline,
+                                       bubbles=split_bubbles(reply),
+                                       news_items=news_items)
 
     async def stream_reply(self, text: str) -> AsyncIterator[dict[str, Any]]:
         """Вариант handle_message со стримингом: ответ приходит баблами
@@ -1015,14 +1260,25 @@ class CompanionEngine:
             return
         sentiment, messages = await self._prepare_turn(text)
         parts: list[str] = []
-        async for delta in self.llm.chat_stream(messages, temperature=0.8,
-                                                max_tokens=400):
-            parts.append(delta)
-            yield {"type": "delta", "text": delta}
+        llm_failed = False
+        try:
+            async for delta in self.llm.chat_stream(
+                    messages, temperature=0.8, max_tokens=400):
+                parts.append(delta)
+                yield {"type": "delta", "text": delta}
+        except Exception:
+            llm_failed = True
+            tail = self._llm_failure_reply(text)
+            parts.append(tail)
+            yield {"type": "delta", "text": tail}
         reply = "".join(parts).strip()
         bubbles = split_bubbles(reply)
+        news_hit = bool(_NEWS_INTENT_RE.search(text))
+        news_items = self.news_items(8) if news_hit else None
         done = await self._finish_turn(text, sentiment, reply,
-                                       self.llm.offline, bubbles=bubbles)
+                                       self.llm.offline or llm_failed,
+                                       bubbles=bubbles,
+                                       news_items=news_items)
         for i, bubble in enumerate(bubbles):
             if i > 0:
                 delay = bubble_delay(bubble)
@@ -1045,6 +1301,7 @@ class CompanionEngine:
             self.memory.clear()
             self._conn.execute("DELETE FROM messages")
             self._conn.execute("DELETE FROM diary")
+            self._conn.execute("DELETE FROM news")
             self._conn.commit()
             for key in ("user_card", "milestones", "night_queue",
                         "last_user_ts", "last_followup_ts"):
@@ -1135,12 +1392,13 @@ class CompanionEngine:
                     m.get("text"), str):
                 continue
             self._conn.execute(
-                "INSERT INTO messages(ts, role, text, pending, kind, mood) "
-                "VALUES (?,?,?,?,?,?)",
+                "INSERT INTO messages(ts, role, text, pending, kind, mood, "
+                "news) VALUES (?,?,?,?,?,?,?)",
                 (float(m.get("ts", time.time())),
                  str(m.get("role", "character")),
                  m["text"], int(bool(m.get("pending"))),
-                 str(m.get("kind", "chat")), str(m.get("mood", ""))))
+                 str(m.get("kind", "chat")), str(m.get("mood", "")),
+                 str(m.get("news", "") or "")))
             counts["messages"] = counts.get("messages", 0) + 1
         self._conn.commit()
         for d in data.get("diary", []):
@@ -1189,6 +1447,7 @@ class CompanionEngine:
         self._conn.execute("DELETE FROM messages")
         self._conn.execute("DELETE FROM meta")
         self._conn.execute("DELETE FROM diary")
+        self._conn.execute("DELETE FROM news")
         self._conn.commit()
         self.persona = PersonaCard()
         self.save_persona(self.persona)
@@ -1198,6 +1457,9 @@ class CompanionEngine:
         self._save_emotion()
         self._meta_set("last_slot",
                        str(time.time() // life.HOUR * life.HOUR))
+        # сегодняшняя история/новость о друге не «воскресают» после сброса
+        self._meta_set("story_day",
+                       time.strftime("%Y-%m-%d", time.localtime()))
         self._meta_set("user_msg_count", "0")
         self._profile = profile.empty_profile()
         # после сброса демо-контент не воскресает при следующем старте
