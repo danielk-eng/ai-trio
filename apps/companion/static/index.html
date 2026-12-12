@@ -34,6 +34,7 @@
 
     <nav class="tabs">
       <button class="tab active" data-tab="chat">Чат</button>
+      <button class="tab" data-tab="news">Новости</button>
       <button class="tab" data-tab="profile">Профиль</button>
       <button class="tab" data-tab="memory">Память</button>
       <button class="tab" data-tab="diary">Дневник</button>
@@ -81,6 +82,18 @@
         <button type="submit" id="send-btn" class="send-btn">Отправить</button>
       </form>
       <div class="rec-hint hidden" id="rec-hint">Слушаю… говорите</div>
+    </section>
+
+    <!-- Новости города/страны персонажа -->
+    <section id="tab-news" class="page">
+      <div class="page-head">
+        <h2>Новости</h2>
+        <button class="btn" id="refresh-news">Обновить</button>
+      </div>
+      <p class="hint" id="news-place">Лента новостей города персонажа
+      (Google News RSS). Кэш обновляется автоматически; «демо» —
+      офлайн-новости без сети.</p>
+      <div class="news-list" id="news-list"></div>
     </section>
 
     <!-- Профиль собеседника -->
@@ -161,6 +174,15 @@
           <input type="text" id="p-style" maxlength="200"></label>
         <label>Биография
           <textarea id="p-bio" rows="3" maxlength="800"></textarea></label>
+        <label>Город <span class="mini-hint">для ленты новостей</span>
+          <input type="text" id="p-city" maxlength="120"
+                 placeholder="например: Новосибирск"></label>
+        <label>Страна
+          <input type="text" id="p-country" maxlength="120"
+                 placeholder="например: Россия"></label>
+        <label>Друзья <span class="mini-hint">по одному на строку: Имя — кто это — отношение</span>
+          <textarea id="p-friends" rows="3"
+                    placeholder="Марк — барабанщик — приятель"></textarea></label>
         <h4>Черты характера</h4>
         <div id="traits-box"></div>
         <button class="btn primary" id="save-persona">Сохранить</button>

@@ -43,6 +43,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
     document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
     $("#tab-" + btn.dataset.tab).classList.add("active");
+    if (btn.dataset.tab === "news") loadNews();
     if (btn.dataset.tab === "memory") loadMemory();
     if (btn.dataset.tab === "diary") loadDiary();
     if (btn.dataset.tab === "adaptation") loadAdaptation();
@@ -66,6 +67,7 @@ const TYPE_LABELS = {
 const KIND_LABELS = {
   life: "делится своим днём", followup: "скучает без тебя",
   milestone: "веха отношений", night: "утренний итог", sleepy: "сонная реплика",
+  news: "новость", story: "история",
 };
 
 /* ---------- Скролл: автоскролл только у нижнего края ---------- */
@@ -86,6 +88,59 @@ $("#scroll-down").addEventListener("click", () => {
   $("#chat-scroll").scrollTop = $("#chat-scroll").scrollHeight;
   scrollState();
 });
+
+/* ---------- Новости: карточки в чате и вкладка «Новости» ---------- */
+function newsItems(v) {
+  if (!v) return [];
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch (e) { return []; }
+  }
+  return Array.isArray(v) ? v : [];
+}
+function newsCard(item) {
+  const div = document.createElement("div");
+  div.className = "news-card";
+  const head = document.createElement("div");
+  head.className = "news-head";
+  const badge = document.createElement("span");
+  badge.className = "news-badge";
+  badge.textContent = "новость";
+  head.appendChild(badge);
+  if (item.source) {
+    const src = document.createElement("span");
+    src.className = "news-source";
+    src.textContent = item.source;
+    head.appendChild(src);
+  }
+  const title = document.createElement("div");
+  title.className = "news-title";
+  if (item.link) {
+    const a = document.createElement("a");
+    a.href = item.link;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = item.title;
+    title.appendChild(a);
+  } else {
+    title.textContent = item.title;
+  }
+  div.appendChild(head);
+  div.appendChild(title);
+  if (item.summary) {
+    const sum = document.createElement("div");
+    sum.className = "news-summary";
+    sum.textContent = item.summary;
+    div.appendChild(sum);
+  }
+  return div;
+}
+function appendNewsCards(items) {
+  const wrap = document.createElement("div");
+  wrap.className = "news-cards";
+  for (const it of items) wrap.appendChild(newsCard(it));
+  $("#chat-feed").appendChild(wrap);
+  maybeScroll();
+}
 
 /* ---------- Сообщения ---------- */
 function addMessage(role, text, ts, opts = {}) {
@@ -127,6 +182,13 @@ function addMessage(role, text, ts, opts = {}) {
 
   body.appendChild(bubble);
   body.appendChild(meta);
+  const nItems = newsItems(opts.news);
+  if (nItems.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "news-cards";
+    for (const it of nItems) wrap.appendChild(newsCard(it));
+    body.appendChild(wrap);
+  }
   div.appendChild(avatar);
   div.appendChild(body);
   feed.appendChild(div);
@@ -188,7 +250,8 @@ async function refreshState() {
     renderState(s);
     const pending = await api.get("api/messages/pending");
     for (const m of pending.messages)
-      addMessage("character", m.text, m.ts, { kind: m.kind, mood: m.mood });
+      addMessage("character", m.text, m.ts,
+                 { kind: m.kind, mood: m.mood, news: m.news });
   } catch (e) { /* сервер может перезапускаться */ }
 }
 
@@ -197,7 +260,8 @@ async function loadHistory() {
   const { messages } = await api.get("api/messages");
   $("#chat-feed").innerHTML = "";
   for (const m of messages)
-    addMessage(m.role, m.text, m.ts, { kind: m.kind, mood: m.mood });
+    addMessage(m.role, m.text, m.ts,
+               { kind: m.kind, mood: m.mood, news: m.news });
   stickBottom = true;
   $("#chat-scroll").scrollTop = $("#chat-scroll").scrollHeight;
   scrollState();
@@ -750,6 +814,7 @@ async function sendMessage(text) {
             Math.round(((data.emotion.valence + 1) / 2) * 100) + "%";
           paintScene(data.emotion, false);
           loadProfile();           // профиль мог пополниться
+          if (data.news && data.news.length) appendNewsCards(data.news);
         }
       }
     }
@@ -886,6 +951,46 @@ $("#reset-profile").addEventListener("click", async () => {
   loadProfile();
 });
 
+/* ---------- Новости города ---------- */
+async function loadNews(force) {
+  const box = $("#news-list");
+  if (!force) box.innerHTML = '<p class="hint">Загружаю…</p>';
+  try {
+    const data = await api.get("api/city-news" + (force ? "?refresh=1" : ""));
+    const place = [data.city, data.country].filter(Boolean).join(", ");
+    $("#news-place").textContent =
+      (place ? `Новости: ${place}. ` : "Новости. ") +
+      "Источник — Google News RSS; обновление по таймеру, «демо» — " +
+      "офлайн-новости без сети.";
+    box.innerHTML = "";
+    if (!data.items || !data.items.length) {
+      box.innerHTML = '<p class="hint">Лента пуста — попробуйте ' +
+        "обновить или задайте город персонажу.</p>";
+      return;
+    }
+    for (const it of data.items) {
+      const card = newsCard(it);
+      card.classList.add("news-item");
+      if (it.ts) {
+        const d = document.createElement("div");
+        d.className = "news-date";
+        d.textContent = fmtDateTime(it.ts);
+        card.appendChild(d);
+      }
+      if (it.demo) {
+        const dm = document.createElement("span");
+        dm.className = "news-badge demo";
+        dm.textContent = "демо";
+        card.querySelector(".news-head").appendChild(dm);
+      }
+      box.appendChild(card);
+    }
+  } catch (e) {
+    box.innerHTML = '<p class="hint">Не удалось загрузить ленту.</p>';
+  }
+}
+$("#refresh-news").addEventListener("click", () => loadNews(true));
+
 /* ---------- Память ---------- */
 async function loadMemory() {
   const { memory } = await api.get("api/memory");
@@ -956,7 +1061,7 @@ async function loadGallery() {
     name.textContent = p.name;
     const tag = document.createElement("div");
     tag.className = "gallery-tag";
-    tag.textContent = p.tagline;
+    tag.textContent = p.tagline + (p.city ? ` · ${p.city}` : "");
     const btn = document.createElement("button");
     btn.className = "btn";
     btn.textContent = p.name === current ? "Выбран" : "Выбрать";
@@ -982,6 +1087,11 @@ async function loadPersona() {
   $("#p-name").value = persona.name;
   $("#p-style").value = persona.speech_style;
   $("#p-bio").value = persona.bio;
+  $("#p-city").value = persona.city || "";
+  $("#p-country").value = persona.country || "";
+  $("#p-friends").value = (persona.friends || [])
+    .map((f) => [f.name, f.role, f.relation].filter(Boolean).join(" — "))
+    .join("\n");
   const box = $("#traits-box");
   box.innerHTML = "";
   for (const [key, value] of Object.entries(persona.traits)) {
@@ -1003,11 +1113,22 @@ $("#save-persona").addEventListener("click", async () => {
   document.querySelectorAll("#traits-box input").forEach((i) => {
     traits[i.dataset.trait] = Number(i.value);
   });
+  const friends = $("#p-friends").value.split("\n")
+    .map((s) => s.trim()).filter(Boolean)
+    .map((line) => {
+      const parts = line.split(/\s+[—–-]\s+/);
+      return { name: parts[0] || "", role: parts[1] || "",
+               relation: parts[2] || "" };
+    })
+    .filter((f) => f.name);
   await api.put("api/persona", {
     name: $("#p-name").value,
     traits,
     speech_style: $("#p-style").value,
     bio: $("#p-bio").value,
+    city: $("#p-city").value,
+    country: $("#p-country").value,
+    friends,
   });
   const note = $("#persona-saved");
   note.classList.remove("hidden");
